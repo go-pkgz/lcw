@@ -140,7 +140,7 @@ defer cache.Close()
 - Give each cache its own `RedisPubSub`. A second `Subscribe` on the same one starts a competing reader, and each
   message reaches only one of the two caches.
 - An `ExpirableCache` that replaces an expired entry, not yet cleaned up, with a newly loaded value does not
-  publish the key.
+  publish the key. When the limits refuse the new value, it publishes the key, as the expired entry is gone.
 - `Close` of a v2 `ExpirableCache` removes its entries without publishing them, so the other instances keep theirs.
 
 ## Development

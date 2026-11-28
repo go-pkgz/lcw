@@ -110,32 +110,39 @@ func (c *ExpirableCache[V]) store(key string, data V) {
 	c.storeMu.Lock()
 	defer c.storeMu.Unlock()
 
-	// an entry of this key still in the backend has expired, a live one would have been served instead
-	// of the load. It stays until the backend cleans it up, counting against MaxKeys, and Add would
-	// replace it without calling the eviction callback, so its size would never be subtracted. It is
-	// removed here, through the callback, which does not publish the key on the event bus, as this key is
-	// being reloaded, even if the limits refuse the new value. The callback takes the marker off for the
-	// first removal of the key it sees; when that one was not this Remove, another one (Delete, cleanup)
-	// took the entry and was not published, so it is published here.
+	// Add would replace an expired entry of the key without the eviction callback, so its size would never
+	// be subtracted; it is removed here through the callback, and the marker keeps that removal off the bus.
+	// The callback of the first removal of the key takes the marker and skips the publish: when that was another
+	// removal, it is published here at once, and when it was this one, only if the limits refuse the new value.
 	marker := &key
 	c.storing.Store(marker)
 	removed := c.backend.Remove(key)
-	if !c.storing.CompareAndSwap(marker, nil) && !removed {
+	taken := !c.storing.CompareAndSwap(marker, nil)
+	if taken && !removed {
 		_ = c.eventBus.Publish(c.id, key)
 	}
 
-	if !c.allowed(key, data) {
+	if c.admit(key, data) {
+		c.backend.Add(key, data)
 		return
 	}
+	if taken && removed {
+		_ = c.eventBus.Publish(c.id, key)
+	}
+}
 
+// admit checks the limits for data and, if they allow it, adds its size to the cache size
+func (c *ExpirableCache[V]) admit(key string, data V) bool {
+	if !c.allowed(key, data) {
+		return false
+	}
 	if size, ok := sizeOf(data); ok {
 		if c.maxCacheSize > 0 && c.currentSize.Load()+int64(size) > c.maxCacheSize {
-			return
+			return false
 		}
 		c.currentSize.Add(int64(size))
 	}
-
-	c.backend.Add(key, data)
+	return true
 }
 
 // Invalidate removes keys with passed predicate fn, i.e. fn(key) should be true to get evicted
@@ -184,8 +191,8 @@ func (c *ExpirableCache[V]) Stat() CacheStat {
 // after Close starts are not published either. A removal by Delete, Invalidate, Purge, expiry or an
 // invalidation from another instance that the backend reported before Close started is still published,
 // even if its OnEvicted handler returns after Close; if a reload of the same key was storing its value at
-// that time, the reload may publish the removal in its place. The expired entry a reload replaces is never
-// published.
+// that time, the reload may publish the removal in its place. The expired entry a reload replaces is published
+// only if the limits refuse the new value.
 // With a TTL other than 0 the backend runs a cleanup goroutine, which Close can't stop before
 // https://github.com/hashicorp/golang-lru/issues/159 is solved, so that goroutine keeps running.
 func (c *ExpirableCache[V]) Close() error {

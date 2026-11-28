@@ -83,7 +83,7 @@ func (c *ExpirableCache) Get(key string, fn func() (any, error)) (data any, err 
 	// concurrent callers for the same key wait for the first load instead of loading on their own,
 	// otherwise each of them would set the value and count its size again
 	var expired any
-	var replaced, full bool
+	var replaced, stored, full bool
 	data, err = c.loads.do(key, func() (any, error) {
 		if v, ok := c.backend.Get(key); ok { // filled by the load we were waiting for
 			atomic.AddInt64(&c.Hits, 1)
@@ -97,7 +97,7 @@ func (c *ExpirableCache) Get(key string, fn func() (any, error)) (data any, err 
 		}
 		atomic.AddInt64(&c.Misses, 1)
 
-		expired, replaced, full = c.store(key, loaded)
+		expired, replaced, stored, full = c.store(key, loaded)
 		return loaded, nil
 	})
 
@@ -106,24 +106,25 @@ func (c *ExpirableCache) Get(key string, fn func() (any, error)) (data any, err 
 	if replaced && c.onEvicted != nil {
 		c.onEvicted(key, expired)
 	}
+	if replaced && !stored {
+		_ = c.eventBus.Publish(c.id, key) // the limits refused the new value, nothing replaces the removed entry
+	}
 	if full {
 		c.backend.DeleteExpired()
 	}
 	return data, err
 }
 
-// store adds data to the backend if the limits allow it and reports whether MaxCacheSize refused it.
-// the checks and the insert run under one lock, otherwise concurrent loads of different keys
+// store adds data to the backend if the limits allow it and reports whether it stored it and whether MaxCacheSize
+// refused it. The checks and the insert run under one lock, otherwise concurrent loads of different keys
 // all pass the checks and overshoot MaxKeys and MaxCacheSize.
 // It also returns the expired entry of the key it removed, for the caller to report to OnEvicted.
-func (c *ExpirableCache) store(key string, data any) (expired any, replaced, full bool) {
+func (c *ExpirableCache) store(key string, data any) (expired any, replaced, stored, full bool) {
 	c.storeMu.Lock()
 	defer c.storeMu.Unlock()
 
-	// an entry of this key still in the backend has expired, a live one would have been served instead
-	// of the load. It stays until the next purge, counting against MaxKeys, and Set would replace it
-	// without subtracting its size, so it is removed here and its size subtracted. Its key is not
-	// published on the event bus, as this key is being reloaded, even if the limits refuse the new value.
+	// Set would replace an expired entry of the key without subtracting its size, so it is removed and
+	// subtracted here. The caller publishes the removal only if the limits refuse the new value.
 	if expired, replaced = c.backend.Remove(key); replaced {
 		if size, ok := sizeOf(expired); ok {
 			c.currentSize.Add(-1 * int64(size))
@@ -131,18 +132,18 @@ func (c *ExpirableCache) store(key string, data any) (expired any, replaced, ful
 	}
 
 	if !c.allowed(key, data) {
-		return expired, replaced, false
+		return expired, replaced, false, false
 	}
 
 	if size, ok := sizeOf(data); ok {
 		if c.maxCacheSize > 0 && c.currentSize.Load()+int64(size) > c.maxCacheSize {
-			return expired, replaced, true
+			return expired, replaced, false, true
 		}
 		c.currentSize.Add(int64(size))
 	}
 
 	c.backend.Set(key, data)
-	return expired, replaced, false
+	return expired, replaced, true, false
 }
 
 // Invalidate removes keys with passed predicate fn, i.e. fn(key) should be true to get evicted

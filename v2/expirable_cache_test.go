@@ -424,6 +424,51 @@ func TestExpirableCache_CloseKeepsPeers(t *testing.T) {
 	assert.Equal(t, "v", v)
 }
 
+// a reload the limits refuse publishes the key, so other instances drop their copy
+func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
+	o := NewOpts[string]()
+	for name, opt := range map[string]Option[string]{"max value size": o.MaxValSize(10), "max cache size": o.MaxCacheSize(10)} {
+		t.Run(name, func(t *testing.T) {
+			ps := &mockPubSub{}
+			a, err := NewExpirableCache(o.TTL(time.Hour), o.EventBus(ps), opt)
+			require.NoError(t, err)
+			defer a.Close()
+			b, err := NewExpirableCache(o.TTL(time.Hour), o.EventBus(ps), opt)
+			require.NoError(t, err)
+			defer b.Close()
+
+			for _, c := range []*ExpirableCache[string]{a, b} {
+				_, err = c.Get("k", func() (string, error) { return "v", nil })
+				require.NoError(t, err)
+			}
+			a.store("k", "0123456789a")
+			_, ok := a.Peek("k")
+			require.False(t, ok, "the reloaded value is refused")
+			assert.Equal(t, int64(0), a.Stat().Size)
+			a.Delete("k")
+			ps.Wait()
+
+			assert.Contains(t, ps.CalledKeys(), "k")
+			_, ok = b.Peek("k")
+			assert.False(t, ok, "the other instance drops the key")
+		})
+	}
+
+	t.Run("closed cache publishes nothing", func(t *testing.T) {
+		ps := &mockPubSub{}
+		c, err := NewExpirableCache(o.TTL(time.Hour), o.EventBus(ps), o.MaxValSize(10))
+		require.NoError(t, err)
+		defer c.Close()
+		_, err = c.Get("k", func() (string, error) { return "v", nil })
+		require.NoError(t, err)
+
+		c.closed.Store(true)
+		c.store("k", "0123456789a")
+		ps.Wait()
+		assert.Empty(t, ps.CalledKeys())
+	})
+}
+
 // a Delete whose OnEvicted handler is still running when Close starts publishes the key
 func TestExpirableCache_CloseDuringDelete(t *testing.T) {
 	ps := &mockPubSub{}

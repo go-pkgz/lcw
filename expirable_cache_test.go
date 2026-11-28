@@ -386,6 +386,39 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 	})
 }
 
+// a reload the limits refuse publishes the key, so other instances drop their copy
+func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
+	for name, opt := range map[string]Option{"max value size": MaxValSize(10), "max cache size": MaxCacheSize(10)} {
+		t.Run(name, func(t *testing.T) {
+			ps := &mockPubSub{}
+			a, err := NewExpirableCache(EventBus(ps), opt)
+			require.NoError(t, err)
+			expireSoon(t, a)
+			b, err := NewExpirableCache(EventBus(ps), opt)
+			require.NoError(t, err)
+			defer b.Close()
+
+			for _, c := range []*ExpirableCache{a, b} {
+				_, err = c.Get("k", func() (any, error) { return "v", nil })
+				require.NoError(t, err)
+			}
+			waitExpired(t, a, "k")
+			v, err := a.Get("k", func() (any, error) { return "0123456789a", nil })
+			require.NoError(t, err)
+			assert.Equal(t, "0123456789a", v)
+			_, ok := a.Peek("k")
+			require.False(t, ok, "the reloaded value is refused")
+			assert.Equal(t, int64(0), a.Stat().Size)
+			a.Delete("k")
+			ps.Wait()
+
+			assert.Contains(t, ps.CalledKeys(), "k")
+			_, ok = b.Peek("k")
+			assert.False(t, ok, "the other instance drops the key")
+		})
+	}
+}
+
 // expireSoon replaces the backend of c with one that expires entries after 200ms and never purges them,
 // so an expired entry stays in it until something removes it
 func expireSoon(t *testing.T, c *ExpirableCache) {

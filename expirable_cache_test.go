@@ -310,7 +310,7 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, e := c.Get("a", func() (any, error) { return "too long", nil }) // not cached, over MaxValSize
+			_, e := c.Get("a", func() (any, error) { return "too long", nil })
 			assert.NoError(t, e)
 		}()
 		select {
@@ -344,7 +344,7 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, e := c.Get("index", func() (any, error) { return "22", nil }) // over MaxCacheSize with item in place
+			_, e := c.Get("index", func() (any, error) { return "22", nil })
 			assert.NoError(t, e)
 		}()
 		select {
@@ -419,8 +419,7 @@ func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
 	}
 }
 
-// expireSoon replaces the backend of c with one that expires entries after 200ms and never purges them,
-// so an expired entry stays in it until something removes it
+// expireSoon gives c a backend that expires entries after 200ms and never purges them
 func expireSoon(t *testing.T, c *ExpirableCache) {
 	t.Helper()
 	require.NoError(t, c.Close())
@@ -437,6 +436,7 @@ func waitExpired(t *testing.T, c *ExpirableCache, key string) {
 	require.Contains(t, c.Keys(), key, "expired entry is still in the backend")
 }
 
+// TTL(0) keeps entries without expiry
 func TestExpirableCache_ZeroTTL(t *testing.T) {
 	c, err := NewExpirableCache(TTL(0))
 	require.NoError(t, err)

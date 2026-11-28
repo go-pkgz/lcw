@@ -346,6 +346,7 @@ func TestLoadingCache_PurgeWithExpiredAndSizeEviction(t *testing.T) {
 	assert.Len(t, evicted, 2, "one expired plus one size eviction")
 }
 
+// Remove returns the removed value without calling OnEvicted
 func TestLoadingCache_Remove(t *testing.T) {
 	var evicted []string
 	lc, err := NewLoadingCache(TTL(time.Hour), OnEvicted(func(key string, _ any) { evicted = append(evicted, key) }))
@@ -364,6 +365,7 @@ func TestLoadingCache_Remove(t *testing.T) {
 	assert.Nil(t, v)
 }
 
+// TTL(0) keeps entries without expiry
 func TestLoadingCache_ZeroTTL(t *testing.T) {
 	lc, err := NewLoadingCache(TTL(0))
 	require.NoError(t, err)

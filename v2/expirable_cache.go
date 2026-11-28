@@ -186,15 +186,8 @@ func (c *ExpirableCache[V]) Stat() CacheStat {
 	}
 }
 
-// Close removes all entries, calling OnEvicted for each of them, and publishes none of them on the event bus,
-// so closing one instance does not invalidate these keys in other instances. Removals the backend reports
-// after Close starts are not published either. A removal by Delete, Invalidate, Purge, expiry or an
-// invalidation from another instance that the backend reported before Close started is still published,
-// even if its OnEvicted handler returns after Close; if a reload of the same key was storing its value at
-// that time, the reload may publish the removal in its place. The expired entry a reload replaces is published
-// only if the limits refuse the new value.
-// With a TTL other than 0 the backend runs a cleanup goroutine, which Close can't stop before
-// https://github.com/hashicorp/golang-lru/issues/159 is solved, so that goroutine keeps running.
+// Close removes all entries, calling OnEvicted for each of them, and publishes none of them on the event bus.
+// With a TTL other than 0 the cleanup goroutine keeps running, see https://github.com/hashicorp/golang-lru/issues/159.
 func (c *ExpirableCache[V]) Close() error {
 	c.closed.Store(true)
 	c.backend.Purge()

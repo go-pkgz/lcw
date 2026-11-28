@@ -220,10 +220,7 @@ func TestExpirableCache_ConcurrentAdmission(t *testing.T) {
 	})
 }
 
-// a Get that misses on an expired key still held by the backend reloads it and stores it again.
-// the backend cleans up an entry within a few milliseconds of its expiry, too soon to reach store
-// through Get reliably, so the tests call store directly, which replaces the entry of the key in
-// the same way whether it has expired or not
+// a reload of an expired key still held by the backend replaces its entry
 func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 	t.Run("size of the replaced value is subtracted", func(t *testing.T) {
 		o := NewOpts[string]()
@@ -295,7 +292,7 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 		ps := &mockPubSub{}
 		inDelete, release := make(chan struct{}), make(chan struct{})
 		c, err := NewExpirableCache(o.TTL(time.Hour), o.EventBus(ps), o.OnEvicted(func(_, v string) {
-			if v == "old" { // Delete holds the backend lock while its callback runs
+			if v == "old" {
 				close(inDelete)
 				<-release
 			}
@@ -304,7 +301,7 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 		defer c.Close()
 		var releaseOnce sync.Once
 		unblock := func() { releaseOnce.Do(func() { close(release) }) }
-		defer unblock() // runs before Close, which needs the backend lock Delete holds
+		defer unblock()
 
 		c.store("k", "old")
 		deleted, stored := make(chan struct{}), make(chan struct{})
@@ -335,14 +332,11 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 		assert.Equal(t, "new", v)
 	})
 
-	// Purge holds the backend lock for all its callbacks, so a callback that runs after the one for "k"
-	// can mark the cache closed while store still waits to remove "k". Purge visits keys in map order,
-	// so an attempt where "k" comes last is repeated.
 	t.Run("a removal racing with store is published after Close", func(t *testing.T) {
 		for attempt := 0; attempt < 50; attempt++ {
 			published, ok := purgeRacingStore(t)
 			if !ok {
-				continue // "k" was purged last, nothing ran after it
+				continue
 			}
 			assert.Equal(t, 1, published, "Purge of the key is published once")
 			return
@@ -351,9 +345,7 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 	})
 }
 
-// purgeRacingStore purges a cache holding "k" and four other keys while store of "k" waits for the backend
-// lock, and marks the cache closed in the first callback after the one for "k". It returns how many times
-// "k" was published, and false when "k" was purged last.
+// purgeRacingStore purges "k" while store of "k" waits and marks the cache closed after it, returning how often "k" was published
 func purgeRacingStore(t *testing.T) (published int, ok bool) {
 	t.Helper()
 	ps := &mockPubSub{}
@@ -363,14 +355,14 @@ func purgeRacingStore(t *testing.T) (published int, ok bool) {
 	var stored chan struct{}
 	var err error
 	c, err = NewExpirableCache(o.TTL(time.Hour), o.EventBus(ps), o.OnEvicted(func(key, _ string) {
-		if first { // Purge holds the backend lock from here on; let store reach its removal
+		if first {
 			first = false
 			stored = make(chan struct{})
 			go func() { defer close(stored); c.store("k", "new") }()
 			require.Eventually(t, func() bool { return c.storing.Load() != nil }, 5*time.Second, time.Millisecond,
 				"store did not reach the removal")
 		}
-		if sawKey && !closedAfterKey { // the callback for "k" took the marker off
+		if sawKey && !closedAfterKey {
 			c.closed.Store(true)
 			closedAfterKey = true
 		}
@@ -398,6 +390,7 @@ func purgeRacingStore(t *testing.T) (published int, ok bool) {
 	return published, closedAfterKey
 }
 
+// Close publishes nothing, so other instances keep their keys
 func TestExpirableCache_CloseKeepsPeers(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[string]()

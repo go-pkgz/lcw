@@ -2,7 +2,9 @@ package lcw
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -416,6 +418,97 @@ func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
 			_, ok = b.Peek("k")
 			assert.False(t, ok, "the other instance drops the key")
 		})
+	}
+}
+
+// a Delete or Invalidate between store's removal of an expired entry and its add published nothing
+func TestExpirableCache_RemovalDuringStore(t *testing.T) {
+	removals := map[string]func(c *ExpirableCache){
+		"Delete":     func(c *ExpirableCache) { c.Delete("k") },
+		"Invalidate": func(c *ExpirableCache) { c.Invalidate(func(key string) bool { return key == "k" }) },
+	}
+	for name, remove := range removals {
+		t.Run(name, func(t *testing.T) {
+			ps := &mockPubSub{}
+			a, err := NewExpirableCache(EventBus(ps))
+			require.NoError(t, err)
+			clock := useTestClock(t, a)
+			b, err := NewExpirableCache(EventBus(ps))
+			require.NoError(t, err)
+			defer b.Close()
+			for _, c := range []*ExpirableCache{a, b} {
+				_, err = c.Get("k", func() (any, error) { return "v", nil })
+				require.NoError(t, err)
+			}
+			expire(t, clock, a, "k")
+
+			inStore, release := make(chan struct{}), make(chan struct{})
+			var hold, releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
+			reloaded := &heldValue{v: "v2", hold: func() { hold.Do(func() { close(inStore); <-release }) }}
+			stored, removed := make(chan struct{}), make(chan struct{})
+			go func() { defer close(stored); _, _ = a.Get("k", func() (any, error) { return reloaded, nil }) }()
+			waitClosed(t, inStore, "store did not reach the limit checks")
+			go func() { defer close(removed); remove(a) }()
+			require.Eventually(t, func() bool { return isClosed(removed) || parkedOnMutex(name) }, 5*time.Second, time.Millisecond,
+				"%s neither returned nor waited for store", name)
+			unblock()
+			waitClosed(t, stored, "store did not return")
+			waitClosed(t, removed, name+" did not return")
+			ps.Wait()
+
+			assert.Contains(t, ps.CalledKeys(), "k")
+			_, ok := a.Peek("k")
+			assert.False(t, ok, "the key is removed")
+			_, ok = b.Peek("k")
+			assert.False(t, ok, "the other instance drops the key")
+		})
+	}
+}
+
+// heldValue is a sized value whose Size runs hold first, so a test can stop store at its limit checks
+type heldValue struct {
+	v    string
+	hold func()
+}
+
+func (h *heldValue) Size() int {
+	if h.hold != nil {
+		h.hold()
+	}
+	return len(h.v)
+}
+
+// parkedOnMutex reports whether a goroutine waits on a mutex inside the ExpirableCache method named fn
+func parkedOnMutex(fn string) bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		header, _, _ := strings.Cut(g, "\n")
+		parked := strings.Contains(header, "[sync.Mutex.Lock") || strings.Contains(header, "[semacquire")
+		if parked && strings.Contains(g, "ExpirableCache") && strings.Contains(g, ")."+fn+"(") {
+			return true
+		}
+	}
+	return false
+}
+
+func waitClosed(t *testing.T, ch <-chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, msg)
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 

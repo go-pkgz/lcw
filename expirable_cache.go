@@ -148,7 +148,16 @@ func (c *ExpirableCache) store(key string, data any) (expired any, replaced, sto
 
 // Invalidate removes keys with passed predicate fn, i.e. fn(key) should be true to get evicted
 func (c *ExpirableCache) Invalidate(fn func(key string) bool) {
-	c.backend.InvalidateFn(fn)
+	// the keys are read under storeMu, so a key whose expired entry store is replacing is not missed,
+	// and fn runs without it, as it may call back into the cache
+	c.storeMu.Lock()
+	keys := c.backend.Keys()
+	c.storeMu.Unlock()
+	for _, key := range keys {
+		if fn(key) {
+			c.Delete(key)
+		}
+	}
 }
 
 // Peek returns the key value (or undefined if not found) without updating the "recently used"-ness of the key.
@@ -164,7 +173,14 @@ func (c *ExpirableCache) Purge() {
 
 // Delete cache item by key
 func (c *ExpirableCache) Delete(key string) {
-	c.backend.Invalidate(key)
+	// under storeMu, so the removal can't fall between store's removal of an expired entry and its add,
+	// where it would find nothing to publish. OnEvicted runs after the lock, as it may call back into the cache
+	c.storeMu.Lock()
+	value, ok := c.backend.Remove(key)
+	c.storeMu.Unlock()
+	if ok {
+		c.onBackendEvicted(key, value)
+	}
 }
 
 // Keys returns cache keys

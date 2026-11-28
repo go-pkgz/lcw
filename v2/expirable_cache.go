@@ -147,9 +147,13 @@ func (c *ExpirableCache[V]) admit(key string, data V) bool {
 
 // Invalidate removes keys with passed predicate fn, i.e. fn(key) should be true to get evicted
 func (c *ExpirableCache[V]) Invalidate(fn func(key string) bool) {
-	for _, key := range c.backend.Keys() {
+	// the keys are read under storeMu, so a key whose expired entry store is replacing is not missed
+	c.storeMu.Lock()
+	keys := c.backend.Keys()
+	c.storeMu.Unlock()
+	for _, key := range keys {
 		if fn(key) {
-			c.backend.Remove(key)
+			c.Delete(key)
 		}
 	}
 }
@@ -167,6 +171,10 @@ func (c *ExpirableCache[V]) Purge() {
 
 // Delete cache item by key
 func (c *ExpirableCache[V]) Delete(key string) {
+	// under storeMu, so the removal can't fall between store's removal of an expired entry and its add,
+	// where it would find nothing to publish
+	c.storeMu.Lock()
+	defer c.storeMu.Unlock()
 	c.backend.Remove(key)
 }
 

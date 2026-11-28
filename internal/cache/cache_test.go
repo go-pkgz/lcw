@@ -94,8 +94,7 @@ func TestLoadingCacheWithPurgeEnforcedBySize(t *testing.T) {
 	assert.NoError(t, err)
 	defer lc.Close()
 
-	for i := 0; i < 100; i++ {
-		i := i
+	for i := range 100 {
 		lc.Set(fmt.Sprintf("key%d", i), fmt.Sprintf("val%d", i))
 		v, ok := lc.Get(fmt.Sprintf("key%d", i))
 		assert.Equal(t, fmt.Sprintf("val%d", i), v)
@@ -129,7 +128,7 @@ func TestLoadingCacheConcurrency(t *testing.T) {
 	defer lc.Close()
 	wg := sync.WaitGroup{}
 	wg.Add(1000)
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		go func(i int) {
 			lc.Set(fmt.Sprintf("key-%d", i/10), fmt.Sprintf("val-%d", i/10))
 			wg.Done()
@@ -231,7 +230,7 @@ func TestBucketsLeak(t *testing.T) {
 	t.Logf("allocated before start: %dKB\n", allocKB)
 	assert.Less(t, allocKB, 1024, "alloc should be less than 1024KB before we start")
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		lc.Set(fmt.Sprintf("key-%d", i), fmt.Sprintf("val-%d", i))
 	}
 	allocKB = gcAndGetAllocKb()

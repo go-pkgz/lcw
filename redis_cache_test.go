@@ -36,8 +36,7 @@ func TestExpirableRedisCache(t *testing.T) {
 	require.NoError(t, err)
 	defer rc.Close()
 	require.NoError(t, err)
-	for i := 0; i < 5; i++ {
-		i := i
+	for i := range 5 {
 		_, e := rc.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 			return fmt.Sprintf("result-%d", i), nil
 		})
@@ -79,8 +78,7 @@ func TestRedisCache(t *testing.T) {
 	require.NoError(t, err)
 	defer rc.Close()
 	// put 5 keys to cache
-	for i := 0; i < 5; i++ {
-		i := i
+	for i := range 5 {
 		res, e := rc.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 			coldCalls.Add(1)
 			return fmt.Sprintf("result-%d", i), nil

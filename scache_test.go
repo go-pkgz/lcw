@@ -126,8 +126,6 @@ func TestScache_Flush(t *testing.T) {
 	}
 
 	for i, tt := range tbl {
-		tt := tt
-		i := i
 		t.Run(tt.msg, func(t *testing.T) {
 			init()
 			lc.Flush(Flusher("site").Scopes(tt.scopes...))
@@ -240,7 +238,6 @@ func TestScope_Key(t *testing.T) {
 	}
 
 	for _, tt := range tbl {
-		tt := tt
 		t.Run(tt.full, func(t *testing.T) {
 			k := NewKey(tt.partition).ID(tt.key).Scopes(tt.scopes...)
 			assert.Equal(t, tt.full, k.String())
@@ -276,7 +273,7 @@ func TestScache_Parallel(t *testing.T) {
 	assert.Equal(t, "value", string(res))
 
 	wg := sync.WaitGroup{}
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		wg.Add(1)
 		i := i
 		go func() {

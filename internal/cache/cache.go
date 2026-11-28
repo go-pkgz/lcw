@@ -187,6 +187,21 @@ func (c *LoadingCache) Purge() {
 	c.notifyEvicted(evicted)
 }
 
+// RemoveAll deletes every entry and returns their values, expired or not.
+// Unlike Purge it does not call OnEvicted, the caller handles the removed values.
+func (c *LoadingCache) RemoveAll() map[string]any {
+	c.mu.Lock()
+	oldData := c.data
+	c.data = make(map[string]*cacheItem)
+	c.mu.Unlock()
+
+	removed := make(map[string]any, len(oldData))
+	for k, v := range oldData {
+		removed[k] = v.data
+	}
+	return removed
+}
+
 // Remove deletes the key and returns its value, expired or not.
 // Unlike Invalidate it does not call OnEvicted, the caller handles the removed value.
 func (c *LoadingCache) Remove(key string) (value any, removed bool) {

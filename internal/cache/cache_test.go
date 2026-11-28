@@ -364,6 +364,19 @@ func TestLoadingCache_Remove(t *testing.T) {
 	assert.Nil(t, v)
 }
 
+func TestLoadingCache_RemoveAll(t *testing.T) {
+	var evicted []string
+	lc, err := NewLoadingCache(TTL(time.Hour), OnEvicted(func(key string, _ any) { evicted = append(evicted, key) }))
+	require.NoError(t, err)
+	defer lc.Close()
+
+	lc.Set("key1", "val1")
+	lc.Set("key2", "val2")
+	assert.Equal(t, map[string]any{"key1": "val1", "key2": "val2"}, lc.RemoveAll())
+	assert.Equal(t, 0, lc.ItemCount())
+	assert.Empty(t, evicted, "RemoveAll does not call OnEvicted")
+}
+
 func TestLoadingCache_Clock(t *testing.T) {
 	now := time.Now()
 	lc, err := NewLoadingCache(TTL(time.Minute), Clock(func() time.Time { return now }))

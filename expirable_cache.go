@@ -153,10 +153,14 @@ func (c *ExpirableCache) Invalidate(fn func(key string) bool) {
 	c.storeMu.Lock()
 	keys := c.backend.Keys()
 	c.storeMu.Unlock()
+	matched := make([]string, 0, len(keys))
 	for _, key := range keys {
 		if fn(key) {
-			c.Delete(key)
+			matched = append(matched, key)
 		}
+	}
+	for _, key := range matched {
+		c.Delete(key)
 	}
 }
 
@@ -167,7 +171,13 @@ func (c *ExpirableCache) Peek(key string) (any, bool) {
 
 // Purge clears the cache completely.
 func (c *ExpirableCache) Purge() {
-	c.backend.Purge()
+	// under storeMu, as Delete, and OnEvicted runs after the lock
+	c.storeMu.Lock()
+	removed := c.backend.RemoveAll()
+	c.storeMu.Unlock()
+	for key, value := range removed {
+		c.onBackendEvicted(key, value)
+	}
 	c.currentSize.Store(0)
 }
 

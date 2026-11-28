@@ -335,61 +335,36 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 	})
 
 	t.Run("a removal racing with store is published after Close", func(t *testing.T) {
-		for attempt := 0; attempt < 50; attempt++ {
-			published, ok := purgeRacingStore(t)
-			if !ok {
-				continue
+		ps := &mockPubSub{}
+		inRemoval, release := make(chan struct{}), make(chan struct{})
+		c, err := NewExpirableCache(o.TTL(time.Hour), o.EventBus(ps), o.OnEvicted(func(_, v string) {
+			if v == "old" {
+				close(inRemoval)
+				<-release
 			}
-			assert.Equal(t, 1, published, "Purge of the key is published once")
-			return
+		}))
+		require.NoError(t, err)
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+
+		c.store("k", "old")
+		removed, stored, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() { defer close(removed); c.onBusEvent("other", "k") }()
+		waitClosed(t, inRemoval, "the removal did not reach OnEvicted")
+		go func() { defer close(stored); c.store("k", "new") }()
+		require.Eventually(t, func() bool { return c.storing.Load() != nil }, 5*time.Second, time.Millisecond,
+			"store did not reach the removal")
+		go func() { defer close(closed); assert.NoError(t, c.Close()) }()
+		require.Eventually(t, c.closed.Load, 5*time.Second, time.Millisecond, "Close did not start")
+		unblock()
+		for _, ch := range []chan struct{}{removed, stored, closed} {
+			waitClosed(t, ch, "the removal, store or Close did not return")
 		}
-		require.FailNow(t, "the key was purged last in every attempt")
+		ps.Wait()
+
+		assert.Equal(t, []string{"k"}, ps.CalledKeys(), "the removal of the key is published once")
 	})
-}
-
-// purgeRacingStore purges "k" while store of "k" waits and marks the cache closed after it, returning how often "k" was published
-func purgeRacingStore(t *testing.T) (published int, ok bool) {
-	t.Helper()
-	ps := &mockPubSub{}
-	o := NewOpts[string]()
-	var c *ExpirableCache[string]
-	first, sawKey, closedAfterKey := true, false, false
-	var stored chan struct{}
-	var err error
-	c, err = NewExpirableCache(o.TTL(time.Hour), o.EventBus(ps), o.OnEvicted(func(key, _ string) {
-		if first {
-			first = false
-			stored = make(chan struct{})
-			go func() { defer close(stored); c.store("k", "new") }()
-			require.Eventually(t, func() bool { return c.storing.Load() != nil }, 5*time.Second, time.Millisecond,
-				"store did not reach the removal")
-		}
-		if sawKey && !closedAfterKey {
-			c.closed.Store(true)
-			closedAfterKey = true
-		}
-		if key == "k" {
-			sawKey = true
-		}
-	}))
-	require.NoError(t, err)
-	for _, k := range []string{"k", "a", "b", "c", "d"} {
-		c.store(k, "old")
-	}
-
-	c.Purge()
-	select {
-	case <-stored:
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "store did not return")
-	}
-	ps.Wait()
-	for _, k := range ps.CalledKeys() {
-		if k == "k" {
-			published++
-		}
-	}
-	return published, closedAfterKey
 }
 
 // Close published every key it removed, so other instances dropped theirs
@@ -464,11 +439,12 @@ func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
 	})
 }
 
-// a Delete or Invalidate between store's removal of an expired entry and its add published nothing
+// a Delete, Invalidate or Purge between store's removal of an expired entry and its add published nothing
 func TestExpirableCache_RemovalDuringStore(t *testing.T) {
 	removals := map[string]func(c *ExpirableCache[*heldValue]){
 		"Delete":     func(c *ExpirableCache[*heldValue]) { c.Delete("k") },
 		"Invalidate": func(c *ExpirableCache[*heldValue]) { c.Invalidate(func(key string) bool { return key == "k" }) },
+		"Purge":      func(c *ExpirableCache[*heldValue]) { c.Purge() },
 	}
 	for name, remove := range removals {
 		t.Run(name, func(t *testing.T) {

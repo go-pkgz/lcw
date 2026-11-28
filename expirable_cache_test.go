@@ -421,11 +421,12 @@ func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
 	}
 }
 
-// a Delete or Invalidate between store's removal of an expired entry and its add published nothing
+// a Delete, Invalidate or Purge between store's removal of an expired entry and its add published nothing
 func TestExpirableCache_RemovalDuringStore(t *testing.T) {
 	removals := map[string]func(c *ExpirableCache){
 		"Delete":     func(c *ExpirableCache) { c.Delete("k") },
 		"Invalidate": func(c *ExpirableCache) { c.Invalidate(func(key string) bool { return key == "k" }) },
+		"Purge":      func(c *ExpirableCache) { c.Purge() },
 	}
 	for name, remove := range removals {
 		t.Run(name, func(t *testing.T) {

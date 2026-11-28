@@ -17,6 +17,7 @@ type LoadingCache struct {
 	maxKeys    int64
 	done       chan struct{}
 	onEvicted  func(key string, value any)
+	now        func() time.Time
 
 	mu   sync.Mutex
 	data map[string]*cacheItem
@@ -34,6 +35,7 @@ func NewLoadingCache(options ...Option) (*LoadingCache, error) {
 		purgeEvery: 0,
 		maxKeys:    0,
 		done:       make(chan struct{}),
+		now:        time.Now,
 	}
 
 	for _, opt := range options {
@@ -68,7 +70,7 @@ func NewLoadingCache(options ...Option) (*LoadingCache, error) {
 func (c *LoadingCache) Set(key string, value any) {
 	c.mu.Lock()
 
-	now := time.Now()
+	now := c.now()
 	if _, ok := c.data[key]; !ok {
 		c.data[key] = &cacheItem{}
 	}
@@ -163,7 +165,7 @@ func (c *LoadingCache) getValue(key string) (any, bool) {
 	if !ok {
 		return nil, false
 	}
-	if time.Now().After(c.data[key].expiresAt) {
+	if c.now().After(c.data[key].expiresAt) {
 		return nil, false
 	}
 	return value.data, ok
@@ -243,7 +245,7 @@ func (c *LoadingCache) purge(maxKeys int64) (evicted []evictedItem) {
 
 	for key, value := range c.data {
 		// ttl eviction
-		if time.Now().After(value.expiresAt) {
+		if c.now().After(value.expiresAt) {
 			delete(c.data, key)
 			evicted = append(evicted, evictedItem{key: key, value: value.data})
 			continue // gone already, taking it as a size eviction candidate would waste an eviction

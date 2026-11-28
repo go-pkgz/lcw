@@ -229,11 +229,11 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 		var evicted []any
 		c, err := NewExpirableCache(OnEvicted(func(_ string, v any) { evicted = append(evicted, v) }))
 		require.NoError(t, err)
-		expireSoon(t, c)
+		clock := useTestClock(t, c)
 
 		_, err = c.Get("a", func() (any, error) { return "0123456789", nil })
 		require.NoError(t, err)
-		waitExpired(t, c, "a")
+		expire(t, clock, c, "a")
 		v, err := c.Get("a", func() (any, error) { return "abcdefghij", nil })
 		require.NoError(t, err)
 		assert.Equal(t, "abcdefghij", v)
@@ -249,11 +249,11 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 		t.Run("full cache takes the reloaded value, "+name, func(t *testing.T) {
 			c, err := NewExpirableCache(opt)
 			require.NoError(t, err)
-			expireSoon(t, c)
+			clock := useTestClock(t, c)
 
 			_, err = c.Get("a", func() (any, error) { return "0123456789", nil })
 			require.NoError(t, err)
-			waitExpired(t, c, "a")
+			expire(t, clock, c, "a")
 			_, err = c.Get("a", func() (any, error) { return "abcdefghij", nil })
 			require.NoError(t, err)
 			v, ok := c.Peek("a")
@@ -274,11 +274,11 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 			inner = append(inner, v)
 		}))
 		require.NoError(t, err)
-		expireSoon(t, c)
+		clock := useTestClock(t, c)
 
 		_, err = c.Get("a", func() (any, error) { return "old", nil })
 		require.NoError(t, err)
-		waitExpired(t, c, "a")
+		expire(t, clock, c, "a")
 		done := make(chan any)
 		go func() {
 			v, e := c.Get("a", func() (any, error) { return "new", nil })
@@ -302,11 +302,11 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 			assert.NoError(t, e)
 		}))
 		require.NoError(t, err)
-		expireSoon(t, c)
+		clock := useTestClock(t, c)
 
 		_, err = c.Get("a", func() (any, error) { return "old", nil })
 		require.NoError(t, err)
-		waitExpired(t, c, "a")
+		expire(t, clock, c, "a")
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -333,14 +333,14 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 			}
 		}))
 		require.NoError(t, err)
-		expireSoon(t, c)
+		clock := useTestClock(t, c)
 
 		for _, k := range []string{"index", "item"} {
 			_, err = c.Get(k, func() (any, error) { return "1", nil })
 			require.NoError(t, err)
 		}
-		waitExpired(t, c, "index")
-		waitExpired(t, c, "item")
+		expire(t, clock, c, "index")
+		expire(t, clock, c, "item")
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -362,7 +362,7 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 		ps := &mockPubSub{}
 		a, err := NewExpirableCache(EventBus(ps))
 		require.NoError(t, err)
-		expireSoon(t, a)
+		clock := useTestClock(t, a)
 		b, err := NewExpirableCache(EventBus(ps))
 		require.NoError(t, err)
 		defer b.Close()
@@ -371,7 +371,7 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 			_, err = c.Get("k", func() (any, error) { return "v", nil })
 			require.NoError(t, err)
 		}
-		waitExpired(t, a, "k")
+		expire(t, clock, a, "k")
 		_, err = a.Get("k", func() (any, error) { return "v2", nil })
 		require.NoError(t, err)
 		ps.Wait()
@@ -393,7 +393,7 @@ func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
 			ps := &mockPubSub{}
 			a, err := NewExpirableCache(EventBus(ps), opt)
 			require.NoError(t, err)
-			expireSoon(t, a)
+			clock := useTestClock(t, a)
 			b, err := NewExpirableCache(EventBus(ps), opt)
 			require.NoError(t, err)
 			defer b.Close()
@@ -402,7 +402,7 @@ func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
 				_, err = c.Get("k", func() (any, error) { return "v", nil })
 				require.NoError(t, err)
 			}
-			waitExpired(t, a, "k")
+			expire(t, clock, a, "k")
 			v, err := a.Get("k", func() (any, error) { return "0123456789a", nil })
 			require.NoError(t, err)
 			assert.Equal(t, "0123456789a", v)
@@ -419,20 +419,29 @@ func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
 	}
 }
 
-// expireSoon gives c a backend that expires entries after 200ms and never purges them
-func expireSoon(t *testing.T, c *ExpirableCache) {
+// testClock is the time source of a backend set by useTestClock, moved only by expire
+type testClock struct{ now atomic.Int64 }
+
+func (tc *testClock) Now() time.Time { return time.Unix(0, tc.now.Load()) }
+
+// useTestClock gives c a backend on a test clock, with an hour TTL and no purge
+func useTestClock(t *testing.T, c *ExpirableCache) *testClock {
 	t.Helper()
 	require.NoError(t, c.Close())
-	backend, err := cache.NewLoadingCache(cache.TTL(200*time.Millisecond), cache.OnEvicted(c.onBackendEvicted))
+	clock := &testClock{}
+	clock.now.Store(time.Now().UnixNano())
+	backend, err := cache.NewLoadingCache(cache.TTL(time.Hour), cache.Clock(clock.Now), cache.OnEvicted(c.onBackendEvicted))
 	require.NoError(t, err)
 	c.backend = backend
+	return clock
 }
 
-// waitExpired waits until the entry of key has expired, and checks it is still in the backend
-func waitExpired(t *testing.T, c *ExpirableCache, key string) {
+// expire moves the clock past the TTL, and checks the entry of key has expired and is still in the backend
+func expire(t *testing.T, clock *testClock, c *ExpirableCache, key string) {
 	t.Helper()
-	require.Eventually(t, func() bool { _, ok := c.Peek(key); return !ok }, 5*time.Second, time.Millisecond,
-		"entry of %q did not expire", key)
+	clock.now.Add(int64(2 * time.Hour))
+	_, ok := c.Peek(key)
+	require.False(t, ok, "entry of %q did not expire", key)
 	require.Contains(t, c.Keys(), key, "expired entry is still in the backend")
 }
 

@@ -365,6 +365,20 @@ func TestLoadingCache_Remove(t *testing.T) {
 	assert.Nil(t, v)
 }
 
+func TestLoadingCache_Clock(t *testing.T) {
+	now := time.Now()
+	lc, err := NewLoadingCache(TTL(time.Minute), Clock(func() time.Time { return now }))
+	require.NoError(t, err)
+	defer lc.Close()
+
+	lc.Set("key1", "val1")
+	_, ok := lc.Get("key1")
+	assert.True(t, ok)
+	now = now.Add(2 * time.Minute)
+	_, ok = lc.Get("key1")
+	assert.False(t, ok, "the entry expires by the clock")
+}
+
 // TTL(0) keeps entries without expiry
 func TestLoadingCache_ZeroTTL(t *testing.T) {
 	lc, err := NewLoadingCache(TTL(0))

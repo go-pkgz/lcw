@@ -32,6 +32,14 @@ func MaxKeys(maximum int) Option {
 	}
 }
 
+// Clock functional option defines the source of the current time, time.Now by default.
+func Clock(now func() time.Time) Option {
+	return func(lc *LoadingCache) error {
+		lc.now = now
+		return nil
+	}
+}
+
 // TTL functional option defines TTL for all cache entries.
 // By default it is set to 10 years, sane option for expirable cache might be 5 minutes.
 // TTL of 0 means the same as the default, entries do not expire.

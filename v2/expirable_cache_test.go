@@ -222,7 +222,7 @@ func TestExpirableCache_ConcurrentAdmission(t *testing.T) {
 	})
 }
 
-// a reload of an expired key still held by the backend replaces its entry
+// a reload replaced an expired entry without the eviction callback, so its size was never subtracted
 func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 	t.Run("size of the replaced value is subtracted", func(t *testing.T) {
 		o := NewOpts[string]()
@@ -392,7 +392,7 @@ func purgeRacingStore(t *testing.T) (published int, ok bool) {
 	return published, closedAfterKey
 }
 
-// Close publishes nothing, so other instances keep their keys
+// Close published every key it removed, so other instances dropped theirs
 func TestExpirableCache_CloseKeepsPeers(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[string]()
@@ -419,7 +419,7 @@ func TestExpirableCache_CloseKeepsPeers(t *testing.T) {
 	assert.Equal(t, "v", v)
 }
 
-// a reload the limits refuse publishes the key, so other instances drop their copy
+// a reload the limits refused dropped the key without publishing it
 func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
 	o := NewOpts[string]()
 	for name, opt := range map[string]Option[string]{"max value size": o.MaxValSize(10), "max cache size": o.MaxCacheSize(10)} {
@@ -555,7 +555,7 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// a Delete whose OnEvicted handler is still running when Close starts publishes the key
+// a Delete still in its OnEvicted handler when Close started was not published
 func TestExpirableCache_CloseDuringDelete(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[string]()

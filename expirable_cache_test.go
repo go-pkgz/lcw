@@ -225,7 +225,7 @@ func TestExpirableCache_ConcurrentAdmission(t *testing.T) {
 	})
 }
 
-// a Get that misses on an expired key still held by the backend reloads it and stores it again
+// a reload over an expired entry never subtracted its size and kept it counting against MaxKeys
 func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 	t.Run("size of the expired value is subtracted", func(t *testing.T) {
 		var evicted []any
@@ -388,7 +388,7 @@ func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
 	})
 }
 
-// a reload the limits refuse publishes the key, so other instances drop their copy
+// a reload the limits refused dropped the key without publishing it
 func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
 	for name, opt := range map[string]Option{"max value size": MaxValSize(10), "max cache size": MaxCacheSize(10)} {
 		t.Run(name, func(t *testing.T) {
@@ -538,7 +538,7 @@ func expire(t *testing.T, clock *testClock, c *ExpirableCache, key string) {
 	require.Contains(t, c.Keys(), key, "expired entry is still in the backend")
 }
 
-// TTL(0) keeps entries without expiry
+// TTL(0) expired every entry as it was stored
 func TestExpirableCache_ZeroTTL(t *testing.T) {
 	c, err := NewExpirableCache(TTL(0))
 	require.NoError(t, err)

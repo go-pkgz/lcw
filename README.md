@@ -115,11 +115,12 @@ as `string`; store strings, byte slices or numbers only.
 
 ## Distributed invalidation
 
-The `EventBus` option keeps several `LruCache` or `ExpirableCache` instances, usually in different processes,
-consistent: each of them publishes the keys it evicts, deletes or lets expire, and removes the keys the others
-publish. `eventbus.NewRedisPubSub(addr, channel)` provides such a bus over Redis pub/sub, and another implementation
-of the `eventbus.PubSub` interface can be used instead. Its `Publish` must not wait for the subscribers to handle
-the message, as a v2 `ExpirableCache` publishes while it holds the lock of its backend.
+With the `EventBus` option several `LruCache` or `ExpirableCache` instances, usually in different processes,
+remove the keys the others publish. An instance publishes only the keys it actually removes, so a `Delete` of a
+key it never cached reaches no other instance. `eventbus.NewRedisPubSub(addr, channel)` provides such a bus over
+Redis pub/sub, and another implementation of the `eventbus.PubSub` interface can be used instead. Its `Publish`
+must not wait for the subscribers to handle the message, as a v2 `ExpirableCache` publishes while it holds the
+lock of its backend.
 
 ```go
 bus, err := eventbus.NewRedisPubSub("127.0.0.1:6379", "lcw-events")
@@ -165,7 +166,9 @@ go test -race ./... && (cd v2 && go test -race ./...)
   and a cache holds up to `MaxKeys` keys and `MaxCacheSize` bytes.
 - At `MaxKeys` or `MaxCacheSize`, `LruCache` evicts the least recently used entries. `ExpirableCache`, and
   `RedisCache` at `MaxKeys`, do not cache the new value, which is still returned, until older entries expire or
-  are removed; with `TTL(0)` they never expire.
+  are removed; with `TTL(0)` they never expire. In the v1 `ExpirableCache`, expired entries count against
+  `MaxKeys` until they are removed, usually by the purge that runs every TTL/2, so a full cache takes no new keys
+  until then.
 - `Stat` returns `CacheStat` with `Hits`, `Misses`, `Keys`, `Size` and `Errors`, all zero for `Nop`. A failed load
   counts in `Errors`, not in `Misses`, and callers that waited for another caller's load of the same key count in
   neither. For `ExpirableCache`, `Keys` and `Keys()` include expired entries that are not cleaned up yet.

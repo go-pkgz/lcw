@@ -22,7 +22,7 @@ type ExpirableCache[V any] struct {
 	loads       loadGroup[V]
 	storeMu     sync.Mutex
 	closed      atomic.Bool            // set by Close, evictions reported after it are not published on the event bus
-	storing     atomic.Pointer[string] // key whose expired entry store is removing, its removal is not published
+	storing     atomic.Pointer[string] // key whose expired entry store is removing, keeps the callback from publishing it
 }
 
 // NewExpirableCache makes expirable LoadingCache implementation, 1000 max keys by default and 5m TTL.

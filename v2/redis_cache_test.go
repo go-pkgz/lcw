@@ -222,7 +222,7 @@ func TestRedisCache_PeekStringBasedType(t *testing.T) {
 // plainString is a named string type without MarshalBinary, which go-redis can't marshal by itself
 type plainString string
 
-// a value of a named string type is stored as its underlying string
+// go-redis refused a named string type without MarshalBinary, so such values were never cached
 func TestRedisCache_NamedStringType(t *testing.T) {
 	server := newTestRedisServer()
 	defer server.Close()

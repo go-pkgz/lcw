@@ -59,7 +59,7 @@ func NewExpirableCache(opts ...Option) (*ExpirableCache, error) {
 	return &res, nil
 }
 
-// onBackendEvicted is called by the backend for every entry it removes
+// onBackendEvicted reports a removed entry to OnEvicted, subtracts its size and publishes its key
 func (c *ExpirableCache) onBackendEvicted(key string, value any) {
 	if c.onEvicted != nil {
 		c.onEvicted(key, value)

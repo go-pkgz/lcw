@@ -29,6 +29,7 @@ func TestUrl_optionsFromQuery(t *testing.T) {
 	}
 
 	for i, tt := range tbl {
+		tt := tt
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			u, err := url.Parse(tt.url)
 			require.NoError(t, err)
@@ -58,6 +59,7 @@ func TestUrl_redisOptionsFromURL(t *testing.T) {
 	}
 
 	for i, tt := range tbl {
+		tt := tt
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			u, err := url.Parse(tt.url)
 			require.NoError(t, err)

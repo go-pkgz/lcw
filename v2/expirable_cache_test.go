@@ -18,7 +18,8 @@ func TestExpirableCache(t *testing.T) {
 	o := NewOpts[string]()
 	lc, err := NewExpirableCache(o.MaxKeys(5), o.TTL(time.Millisecond*100))
 	require.NoError(t, err)
-	for i := range 5 {
+	for i := 0; i < 5; i++ {
+		i := i
 		_, e := lc.Get(fmt.Sprintf("key-%d", i), func() (string, error) {
 			return fmt.Sprintf("result-%d", i), nil
 		})
@@ -58,7 +59,8 @@ func TestExpirableCache_MaxKeys(t *testing.T) {
 	require.NoError(t, err)
 
 	// put 5 keys to cache
-	for i := range 5 {
+	for i := 0; i < 5; i++ {
+		i := i
 		res, e := lc.Get(fmt.Sprintf("key-%d", i), func() (string, error) {
 			coldCalls.Add(1)
 			return fmt.Sprintf("result-%d", i), nil
@@ -131,7 +133,8 @@ func TestExpirableCacheWithBus(t *testing.T) {
 	defer lc2.Close()
 
 	// add 5 keys to the first node cache
-	for i := range 5 {
+	for i := 0; i < 5; i++ {
+		i := i
 		_, e := lc1.Get(fmt.Sprintf("key-%d", i), func() (string, error) {
 			return fmt.Sprintf("result-%d", i), nil
 		})
@@ -174,7 +177,7 @@ func TestExpirableCache_ConcurrentAdmission(t *testing.T) {
 		arrived.Add(n)
 		done.Add(n)
 		res := make([]sizedString, n)
-		for i := range n {
+		for i := 0; i < n; i++ {
 			go func(i int) {
 				defer done.Done()
 				res[i], _ = c.Get(fmt.Sprintf("key-%d", i), func() (sizedString, error) {
@@ -187,14 +190,14 @@ func TestExpirableCache_ConcurrentAdmission(t *testing.T) {
 		arrived.Wait()
 		close(start)
 		done.Wait()
-		for i := range n {
+		for i := 0; i < n; i++ {
 			assert.Equal(t, val(i), res[i])
 		}
 	}
 
 	t.Run("max cache size", func(t *testing.T) {
 		o := NewOpts[sizedString]()
-		for round := range 200 {
+		for round := 0; round < 200; round++ {
 			c, err := NewExpirableCache(o.MaxCacheSize(100), o.MaxKeys(1000))
 			require.NoError(t, err)
 			loadAll(t, c, 100, func(i int) sizedString { return sizedString(fmt.Sprintf("%060d", i)) })
@@ -206,7 +209,7 @@ func TestExpirableCache_ConcurrentAdmission(t *testing.T) {
 
 	t.Run("max keys", func(t *testing.T) {
 		o := NewOpts[sizedString]()
-		for round := range 200 {
+		for round := 0; round < 200; round++ {
 			var evicted atomic.Int32
 			c, err := NewExpirableCache(o.MaxKeys(5), o.TTL(time.Hour),
 				o.OnEvicted(func(string, sizedString) { evicted.Add(1) }))

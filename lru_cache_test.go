@@ -26,7 +26,8 @@ func TestLruCache_MaxKeys(t *testing.T) {
 	require.NoError(t, err)
 
 	// put 5 keys to cache
-	for i := range 5 {
+	for i := 0; i < 5; i++ {
+		i := i
 		res, e := lc.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 			coldCalls.Add(1)
 			return fmt.Sprintf("result-%d", i), nil
@@ -100,7 +101,8 @@ func TestLruCache_MaxKeysWithBus(t *testing.T) {
 	defer lc2.Close()
 
 	// put 5 keys to cache1
-	for i := range 5 {
+	for i := 0; i < 5; i++ {
+		i := i
 		res, e := lc1.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 			coldCalls.Add(1)
 			return fmt.Sprintf("result-%d", i), nil
@@ -175,7 +177,8 @@ func TestLruCache_MaxKeysWithRedis(t *testing.T) {
 	defer lc2.Close()
 
 	// put 5 keys to cache1
-	for i := range 5 {
+	for i := 0; i < 5; i++ {
+		i := i
 		res, e := lc1.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 			coldCalls.Add(1)
 			return fmt.Sprintf("result-%d", i), nil

@@ -62,6 +62,7 @@ func TestCache_Get(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			var coldCalls atomic.Int32
 			res, err := c.Get("key", func() (any, error) {
@@ -103,6 +104,7 @@ func TestCache_MaxValueSize(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			// put good size value to cache and make sure it cached
 			res, err := c.Get("key-Z", func() (any, error) {
@@ -160,6 +162,7 @@ func TestCache_MaxCacheSize(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			// put good size value to cache and make sure it cached
 			res, err := c.Get("key-Z", func() (any, error) {
@@ -208,9 +211,10 @@ func TestCache_MaxCacheSizeParallel(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			wg := sync.WaitGroup{}
-			for i := range 1000 {
+			for i := 0; i < 1000; i++ {
 				wg.Add(1)
 				i := i
 				go func() {
@@ -237,6 +241,7 @@ func TestCache_MaxKeySize(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			res, err := c.Get("key", func() (any, error) {
 				return "value", nil
@@ -270,6 +275,7 @@ func TestCache_Peek(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			var coldCalls atomic.Int32
 			res, err := c.Get("key", func() (any, error) {
@@ -292,6 +298,7 @@ func TestLruCache_ParallelHits(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			var coldCalls atomic.Int32
 
@@ -302,7 +309,7 @@ func TestLruCache_ParallelHits(t *testing.T) {
 			assert.Equal(t, "value", res.(string))
 
 			wg := sync.WaitGroup{}
-			for i := range 1000 {
+			for i := 0; i < 1000; i++ {
 				wg.Add(1)
 				i := i
 				go func() {
@@ -326,10 +333,12 @@ func TestCache_Purge(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			var coldCalls atomic.Int32
 			// fill cache
-			for i := range 1000 {
+			for i := 0; i < 1000; i++ {
+				i := i
 				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 					coldCalls.Add(1)
 					return fmt.Sprintf("result-%d", i), nil
@@ -350,11 +359,13 @@ func TestCache_Invalidate(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			var coldCalls atomic.Int32
 
 			// fill cache
-			for i := range 1000 {
+			for i := 0; i < 1000; i++ {
+				i := i
 				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 					coldCalls.Add(1)
 					return fmt.Sprintf("result-%d", i), nil
@@ -391,9 +402,11 @@ func TestCache_Delete(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			// fill cache
-			for i := range 1000 {
+			for i := 0; i < 1000; i++ {
+				i := i
 				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 					return sizedString(fmt.Sprintf("result-%d", i)), nil
 				})
@@ -426,6 +439,7 @@ func TestCache_DeleteWithEvent(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 
 		evKey, evVal, evCount = "", "", 0
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
@@ -433,7 +447,8 @@ func TestCache_DeleteWithEvent(t *testing.T) {
 				t.Skip("RedisCache doesn't support delete events")
 			}
 			// fill cache
-			for i := range 1000 {
+			for i := 0; i < 1000; i++ {
+				i := i
 				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 					return sizedString(fmt.Sprintf("result-%d", i)), nil
 				})
@@ -456,9 +471,11 @@ func TestCache_Stats(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			// fill cache
-			for i := range 100 {
+			for i := 0; i < 100; i++ {
+				i := i
 				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 					return sizedString(fmt.Sprintf("result-%d", i)), nil
 				})
@@ -669,6 +686,7 @@ func (m *mockPubSub) Publish(fromID, key string) error {
 	defer m.Unlock()
 	m.calledKeys = append(m.calledKeys, key)
 	for _, fn := range m.fns {
+		fn := fn
 		m.pending++
 		// run in goroutine to prevent deadlock
 		go func() {
@@ -706,12 +724,13 @@ func TestCache_ConcurrentSameKeyLoad(t *testing.T) {
 	defer teardown()
 
 	for _, c := range caches {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			var coldCalls atomic.Int32
 			var wg sync.WaitGroup
 			start := make(chan struct{})
 
-			for range 10 {
+			for i := 0; i < 10; i++ {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
@@ -749,7 +768,7 @@ func TestCache_ConcurrentSameKeySizeAccounting(t *testing.T) {
 	go func() {
 		defer close(done)
 		var wg sync.WaitGroup
-		for range 10 {
+		for i := 0; i < 10; i++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -785,9 +804,10 @@ func TestCache_MaxKeysZeroUnlimited(t *testing.T) {
 	defer lc.Close()
 
 	for _, c := range []countedCache{ec, lc} {
+		c := c
 		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
 			var coldCalls atomic.Int32
-			for range 2 {
+			for i := 0; i < 2; i++ {
 				_, err := c.Get("key", func() (any, error) {
 					coldCalls.Add(1)
 					return "value", nil
@@ -797,7 +817,7 @@ func TestCache_MaxKeysZeroUnlimited(t *testing.T) {
 			assert.Equal(t, int32(1), coldCalls.Load(), "second get from cache")
 			assert.Equal(t, 1, c.Stat().Keys)
 
-			for i := range 100 {
+			for i := 0; i < 100; i++ {
 				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 					return "value", nil
 				})

@@ -709,7 +709,9 @@ func TestCache_ConcurrentSameKeyLoad(t *testing.T) {
 			start := make(chan struct{})
 
 			for range 10 {
-				wg.Go(func() {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
 					<-start
 					res, err := c.Get("key", func() (sizedString, error) {
 						coldCalls.Add(1)
@@ -718,7 +720,7 @@ func TestCache_ConcurrentSameKeyLoad(t *testing.T) {
 					})
 					assert.NoError(t, err)
 					assert.Equal(t, sizedString("result"), res)
-				})
+				}()
 			}
 			close(start)
 			wg.Wait()
@@ -743,13 +745,15 @@ func TestCache_ConcurrentSameKeySizeAccounting(t *testing.T) {
 		defer close(done)
 		var wg sync.WaitGroup
 		for range 10 {
-			wg.Go(func() {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
 				_, e := lc.Get("key", func() (sizedString, error) {
 					time.Sleep(10 * time.Millisecond)
 					return sizedString("123456"), nil
 				})
 				assert.NoError(t, e)
-			})
+			}()
 		}
 		wg.Wait()
 	}()
@@ -812,7 +816,9 @@ func TestCache_LoaderPanicReleasesWaiters(t *testing.T) {
 	var waiterEntered, waiterLoaded int32
 	var wg sync.WaitGroup
 
-	wg.Go(func() {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
 		defer func() {
 			assert.NotNil(t, recover(), "panic still propagates to the caller that loaded")
 		}()
@@ -821,7 +827,7 @@ func TestCache_LoaderPanicReleasesWaiters(t *testing.T) {
 			<-release // held until the waiter is in, so it joins this load instead of starting its own
 			panic("loader blew up")
 		})
-	})
+	}()
 
 	<-leaderIn
 	done := make(chan struct{})

@@ -59,7 +59,6 @@ func NewExpirableCache(opts ...Option) (*ExpirableCache, error) {
 	return &res, nil
 }
 
-// onBackendEvicted reports a removed entry to OnEvicted, subtracts its size and publishes its key
 func (c *ExpirableCache) onBackendEvicted(key string, value any) {
 	if c.onEvicted != nil {
 		c.onEvicted(key, value)
@@ -159,8 +158,21 @@ func (c *ExpirableCache) Invalidate(fn func(key string) bool) {
 			matched = append(matched, key)
 		}
 	}
+	// all matches go before the first OnEvicted, which may read another matched key
+	type entry struct {
+		key   string
+		value any
+	}
+	removed := make([]entry, 0, len(matched))
+	c.storeMu.Lock()
 	for _, key := range matched {
-		c.Delete(key)
+		if value, ok := c.backend.Remove(key); ok {
+			removed = append(removed, entry{key: key, value: value})
+		}
+	}
+	c.storeMu.Unlock()
+	for _, e := range removed {
+		c.onBackendEvicted(e.key, e.value)
 	}
 }
 
@@ -171,7 +183,7 @@ func (c *ExpirableCache) Peek(key string) (any, bool) {
 
 // Purge clears the cache completely.
 func (c *ExpirableCache) Purge() {
-	// under storeMu, as Delete, and OnEvicted runs after the lock
+	// OnEvicted runs after the lock, as it may call back into the cache
 	c.storeMu.Lock()
 	removed := c.backend.RemoveAll()
 	c.storeMu.Unlock()

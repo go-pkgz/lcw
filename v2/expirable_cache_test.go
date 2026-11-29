@@ -486,7 +486,6 @@ func TestExpirableCache_RemovalDuringStore(t *testing.T) {
 	}
 }
 
-// heldValue is a sized value whose Size runs hold first, so a test can stop store at its limit checks
 type heldValue struct {
 	v    string
 	hold func()
@@ -499,7 +498,6 @@ func (h *heldValue) Size() int {
 	return len(h.v)
 }
 
-// parkedOnMutex reports whether a goroutine waits on a mutex inside the ExpirableCache method named fn
 func parkedOnMutex(fn string) bool {
 	buf := make([]byte, 1<<20)
 	buf = buf[:runtime.Stack(buf, true)]

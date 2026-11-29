@@ -165,7 +165,7 @@ func (c *ExpirableCache[V]) Peek(key string) (V, bool) {
 
 // Purge clears the cache completely.
 func (c *ExpirableCache[V]) Purge() {
-	c.storeMu.Lock() // as Delete
+	c.storeMu.Lock()
 	defer c.storeMu.Unlock()
 	c.backend.Purge()
 	c.currentSize.Store(0)

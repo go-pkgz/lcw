@@ -391,7 +391,7 @@ func TestLoadingCache_Clock(t *testing.T) {
 	assert.False(t, ok, "the entry expires by the clock")
 }
 
-// TTL(0) expired every entry as it was set
+// zero TTL expired every entry as it was set
 func TestLoadingCache_ZeroTTL(t *testing.T) {
 	lc, err := NewLoadingCache(TTL(0))
 	require.NoError(t, err)

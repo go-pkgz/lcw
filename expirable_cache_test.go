@@ -468,7 +468,6 @@ func TestExpirableCache_RemovalDuringStore(t *testing.T) {
 	}
 }
 
-// heldValue is a sized value whose Size runs hold first, so a test can stop store at its limit checks
 type heldValue struct {
 	v    string
 	hold func()
@@ -481,7 +480,6 @@ func (h *heldValue) Size() int {
 	return len(h.v)
 }
 
-// parkedOnMutex reports whether a goroutine waits on a mutex inside the ExpirableCache method named fn
 func parkedOnMutex(fn string) bool {
 	buf := make([]byte, 1<<20)
 	buf = buf[:runtime.Stack(buf, true)]
@@ -513,12 +511,10 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// testClock is the time source of a backend set by useTestClock, moved only by expire
 type testClock struct{ now atomic.Int64 }
 
 func (tc *testClock) Now() time.Time { return time.Unix(0, tc.now.Load()) }
 
-// useTestClock gives c a backend on a test clock, with an hour TTL and no purge
 func useTestClock(t *testing.T, c *ExpirableCache) *testClock {
 	t.Helper()
 	require.NoError(t, c.Close())
@@ -530,7 +526,6 @@ func useTestClock(t *testing.T, c *ExpirableCache) *testClock {
 	return clock
 }
 
-// expire moves the clock past the TTL, and checks the entry of key has expired and is still in the backend
 func expire(t *testing.T, clock *testClock, c *ExpirableCache, key string) {
 	t.Helper()
 	clock.now.Add(int64(2 * time.Hour))
@@ -539,7 +534,36 @@ func expire(t *testing.T, clock *testClock, c *ExpirableCache, key string) {
 	require.Contains(t, c.Keys(), key, "expired entry is still in the backend")
 }
 
-// TTL(0) expired every entry as it was stored
+// a callback of Invalidate saw the other matched keys still cached and read their stale values
+func TestExpirableCache_InvalidateRemovesMatchesBeforeCallbacks(t *testing.T) {
+	var c *ExpirableCache
+	var reloadedKey string
+	loads := 0
+	c, err := NewExpirableCache(OnEvicted(func(key string, _ any) {
+		if reloadedKey != "" {
+			return
+		}
+		reloadedKey = map[string]string{"k1": "k2", "k2": "k1"}[key]
+		_, err := c.Get(reloadedKey, func() (any, error) { loads++; return "fresh", nil })
+		require.NoError(t, err)
+	}))
+	require.NoError(t, err)
+	defer c.Close()
+	for _, key := range []string{"k1", "k2"} {
+		_, err = c.Get(key, func() (any, error) { return "old", nil })
+		require.NoError(t, err)
+	}
+
+	c.Invalidate(func(key string) bool { return key == "k1" || key == "k2" })
+
+	require.NotEmpty(t, reloadedKey)
+	assert.Equal(t, 1, loads)
+	v, ok := c.Peek(reloadedKey)
+	assert.True(t, ok, "the value loaded by the callback stays cached")
+	assert.Equal(t, "fresh", v)
+}
+
+// zero TTL expired every entry as it was stored
 func TestExpirableCache_ZeroTTL(t *testing.T) {
 	c, err := NewExpirableCache(TTL(0))
 	require.NoError(t, err)

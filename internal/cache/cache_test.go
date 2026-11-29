@@ -345,3 +345,61 @@ func TestLoadingCache_PurgeWithExpiredAndSizeEviction(t *testing.T) {
 	assert.False(t, stillThere, "expired entry removed")
 	assert.Len(t, evicted, 2, "one expired plus one size eviction")
 }
+
+func TestLoadingCache_Remove(t *testing.T) {
+	var evicted []string
+	lc, err := NewLoadingCache(TTL(time.Hour), OnEvicted(func(key string, _ any) { evicted = append(evicted, key) }))
+	require.NoError(t, err)
+	defer lc.Close()
+
+	lc.Set("key1", "val1")
+	v, ok := lc.Remove("key1")
+	assert.True(t, ok)
+	assert.Equal(t, "val1", v)
+	assert.Equal(t, 0, lc.ItemCount())
+	assert.Empty(t, evicted, "Remove does not call OnEvicted")
+
+	v, ok = lc.Remove("key1")
+	assert.False(t, ok)
+	assert.Nil(t, v)
+}
+
+func TestLoadingCache_RemoveAll(t *testing.T) {
+	var evicted []string
+	lc, err := NewLoadingCache(TTL(time.Hour), OnEvicted(func(key string, _ any) { evicted = append(evicted, key) }))
+	require.NoError(t, err)
+	defer lc.Close()
+
+	lc.Set("key1", "val1")
+	lc.Set("key2", "val2")
+	assert.Equal(t, map[string]any{"key1": "val1", "key2": "val2"}, lc.RemoveAll())
+	assert.Equal(t, 0, lc.ItemCount())
+	assert.Empty(t, evicted, "RemoveAll does not call OnEvicted")
+}
+
+func TestLoadingCache_Clock(t *testing.T) {
+	now := time.Now()
+	lc, err := NewLoadingCache(TTL(time.Minute), Clock(func() time.Time { return now }))
+	require.NoError(t, err)
+	defer lc.Close()
+
+	lc.Set("key1", "val1")
+	_, ok := lc.Get("key1")
+	assert.True(t, ok)
+	now = now.Add(2 * time.Minute)
+	_, ok = lc.Get("key1")
+	assert.False(t, ok, "the entry expires by the clock")
+}
+
+// TTL(0) expired every entry as it was set
+func TestLoadingCache_ZeroTTL(t *testing.T) {
+	lc, err := NewLoadingCache(TTL(0))
+	require.NoError(t, err)
+	defer lc.Close()
+
+	lc.Set("key1", "val1")
+	v, ok := lc.Get("key1")
+	assert.True(t, ok, "TTL(0) keeps the entry")
+	assert.Equal(t, "val1", v)
+	assert.Equal(t, noEvictionTTL, lc.ttl)
+}

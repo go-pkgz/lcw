@@ -2,7 +2,9 @@ package lcw
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/go-pkgz/lcw/internal/cache"
 )
 
 func TestExpirableCache(t *testing.T) {
@@ -54,7 +58,7 @@ func TestExpirableCache(t *testing.T) {
 }
 
 func TestExpirableCache_MaxKeys(t *testing.T) {
-	var coldCalls int32
+	var coldCalls atomic.Int32
 	lc, err := NewExpirableCache(MaxKeys(5), MaxValSize(10))
 	require.NoError(t, err)
 
@@ -62,12 +66,12 @@ func TestExpirableCache_MaxKeys(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		i := i
 		res, e := lc.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
-			atomic.AddInt32(&coldCalls, 1)
+			coldCalls.Add(1)
 			return fmt.Sprintf("result-%d", i), nil
 		})
 		assert.NoError(t, e)
 		assert.Equal(t, fmt.Sprintf("result-%d", i), res.(string))
-		assert.Equal(t, int32(i+1), atomic.LoadInt32(&coldCalls))
+		assert.Equal(t, int32(i+1), coldCalls.Load())
 	}
 
 	// check if really cached
@@ -209,14 +213,347 @@ func TestExpirableCache_ConcurrentAdmission(t *testing.T) {
 
 	t.Run("max keys", func(t *testing.T) {
 		for round := 0; round < 200; round++ {
-			var evicted int32
+			var evicted atomic.Int32
 			c, err := NewExpirableCache(MaxKeys(5), TTL(time.Hour),
-				OnEvicted(func(string, any) { atomic.AddInt32(&evicted, 1) }))
+				OnEvicted(func(string, any) { evicted.Add(1) }))
 			require.NoError(t, err)
 			loadAll(t, c, 50, func(i int) sizedString { return sizedString(fmt.Sprintf("value-%d", i)) })
 			require.Equal(t, 5, c.keys(), "round %d", round)
-			require.Equal(t, int32(0), atomic.LoadInt32(&evicted), "round %d", round)
+			require.Equal(t, int32(0), evicted.Load(), "round %d", round)
 			require.NoError(t, c.Close())
 		}
 	})
+}
+
+// a reload over an expired entry never subtracted its size and kept it counting against MaxKeys
+func TestExpirableCache_ReloadExpiredKey(t *testing.T) {
+	t.Run("size of the expired value is subtracted", func(t *testing.T) {
+		var evicted []any
+		c, err := NewExpirableCache(OnEvicted(func(_ string, v any) { evicted = append(evicted, v) }))
+		require.NoError(t, err)
+		clock := useTestClock(t, c)
+
+		_, err = c.Get("a", func() (any, error) { return "0123456789", nil })
+		require.NoError(t, err)
+		expire(t, clock, c, "a")
+		v, err := c.Get("a", func() (any, error) { return "abcdefghij", nil })
+		require.NoError(t, err)
+		assert.Equal(t, "abcdefghij", v)
+		assert.Equal(t, int64(10), c.Stat().Size)
+		assert.Equal(t, 1, c.Stat().Keys)
+		assert.Equal(t, []any{"0123456789"}, evicted, "expired value reported as evicted")
+
+		c.Delete("a")
+		assert.Equal(t, int64(0), c.Stat().Size)
+	})
+
+	for name, opt := range map[string]Option{"max keys": MaxKeys(1), "max cache size": MaxCacheSize(15)} {
+		t.Run("full cache takes the reloaded value, "+name, func(t *testing.T) {
+			c, err := NewExpirableCache(opt)
+			require.NoError(t, err)
+			clock := useTestClock(t, c)
+
+			_, err = c.Get("a", func() (any, error) { return "0123456789", nil })
+			require.NoError(t, err)
+			expire(t, clock, c, "a")
+			_, err = c.Get("a", func() (any, error) { return "abcdefghij", nil })
+			require.NoError(t, err)
+			v, ok := c.Peek("a")
+			require.True(t, ok)
+			assert.Equal(t, "abcdefghij", v)
+			assert.Equal(t, 1, c.Stat().Keys)
+			assert.Equal(t, int64(10), c.Stat().Size)
+		})
+	}
+
+	t.Run("OnEvicted may get the same key", func(t *testing.T) {
+		var c *ExpirableCache
+		var err error
+		var inner []any
+		c, err = NewExpirableCache(OnEvicted(func(key string, _ any) {
+			v, e := c.Get(key, func() (any, error) { return "from OnEvicted", nil })
+			assert.NoError(t, e)
+			inner = append(inner, v)
+		}))
+		require.NoError(t, err)
+		clock := useTestClock(t, c)
+
+		_, err = c.Get("a", func() (any, error) { return "old", nil })
+		require.NoError(t, err)
+		expire(t, clock, c, "a")
+		done := make(chan any)
+		go func() {
+			v, e := c.Get("a", func() (any, error) { return "new", nil })
+			assert.NoError(t, e)
+			done <- v
+		}()
+		select {
+		case v := <-done:
+			assert.Equal(t, "new", v)
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "Get of a key whose OnEvicted gets the same key did not return")
+		}
+		assert.Equal(t, []any{"new"}, inner, "OnEvicted runs after the new value is stored")
+	})
+
+	t.Run("OnEvicted may load the same key", func(t *testing.T) {
+		var c *ExpirableCache
+		var err error
+		c, err = NewExpirableCache(MaxValSize(5), OnEvicted(func(key string, _ any) {
+			_, e := c.Get(key, func() (any, error) { return "abc", nil })
+			assert.NoError(t, e)
+		}))
+		require.NoError(t, err)
+		clock := useTestClock(t, c)
+
+		_, err = c.Get("a", func() (any, error) { return "old", nil })
+		require.NoError(t, err)
+		expire(t, clock, c, "a")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, e := c.Get("a", func() (any, error) { return "too long", nil })
+			assert.NoError(t, e)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "Get of a key whose OnEvicted loads the same key did not return")
+		}
+		v, ok := c.Peek("a")
+		assert.True(t, ok)
+		assert.Equal(t, "abc", v, "the value OnEvicted loaded is cached")
+	})
+
+	t.Run("OnEvicted of an entry removed for room may get the key being loaded", func(t *testing.T) {
+		var c *ExpirableCache
+		var err error
+		c, err = NewExpirableCache(MaxKeys(2), MaxCacheSize(2), OnEvicted(func(key string, _ any) {
+			if key == "item" {
+				_, e := c.Get("index", func() (any, error) { return "x", nil })
+				assert.NoError(t, e)
+			}
+		}))
+		require.NoError(t, err)
+		clock := useTestClock(t, c)
+
+		for _, k := range []string{"index", "item"} {
+			_, err = c.Get(k, func() (any, error) { return "1", nil })
+			require.NoError(t, err)
+		}
+		expire(t, clock, c, "index")
+		expire(t, clock, c, "item")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, e := c.Get("index", func() (any, error) { return "22", nil })
+			assert.NoError(t, e)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "Get that makes room for its value did not return")
+		}
+		v, ok := c.Peek("index")
+		assert.True(t, ok)
+		assert.Equal(t, "x", v, "the value OnEvicted loaded is cached")
+		assert.Equal(t, int64(1), c.Stat().Size)
+	})
+
+	t.Run("other instances keep the key", func(t *testing.T) {
+		ps := &mockPubSub{}
+		a, err := NewExpirableCache(EventBus(ps))
+		require.NoError(t, err)
+		clock := useTestClock(t, a)
+		b, err := NewExpirableCache(EventBus(ps))
+		require.NoError(t, err)
+		defer b.Close()
+
+		for _, c := range []*ExpirableCache{a, b} {
+			_, err = c.Get("k", func() (any, error) { return "v", nil })
+			require.NoError(t, err)
+		}
+		expire(t, clock, a, "k")
+		_, err = a.Get("k", func() (any, error) { return "v2", nil })
+		require.NoError(t, err)
+		ps.Wait()
+
+		assert.Empty(t, ps.CalledKeys(), "reloading an expired key publishes nothing")
+		v, ok := a.Peek("k")
+		assert.True(t, ok)
+		assert.Equal(t, "v2", v)
+		v, ok = b.Peek("k")
+		assert.True(t, ok)
+		assert.Equal(t, "v", v)
+	})
+}
+
+// a reload the limits refused dropped the key without publishing it
+func TestExpirableCache_RefusedReloadIsPublished(t *testing.T) {
+	for name, opt := range map[string]Option{"max value size": MaxValSize(10), "max cache size": MaxCacheSize(10)} {
+		t.Run(name, func(t *testing.T) {
+			ps := &mockPubSub{}
+			a, err := NewExpirableCache(EventBus(ps), opt)
+			require.NoError(t, err)
+			clock := useTestClock(t, a)
+			b, err := NewExpirableCache(EventBus(ps), opt)
+			require.NoError(t, err)
+			defer b.Close()
+
+			for _, c := range []*ExpirableCache{a, b} {
+				_, err = c.Get("k", func() (any, error) { return "v", nil })
+				require.NoError(t, err)
+			}
+			expire(t, clock, a, "k")
+			v, err := a.Get("k", func() (any, error) { return "0123456789a", nil })
+			require.NoError(t, err)
+			assert.Equal(t, "0123456789a", v)
+			_, ok := a.Peek("k")
+			require.False(t, ok, "the reloaded value is refused")
+			assert.Equal(t, int64(0), a.Stat().Size)
+			a.Delete("k")
+			ps.Wait()
+
+			assert.Contains(t, ps.CalledKeys(), "k")
+			_, ok = b.Peek("k")
+			assert.False(t, ok, "the other instance drops the key")
+		})
+	}
+}
+
+// a Delete, Invalidate or Purge between store's removal of an expired entry and its add published nothing
+func TestExpirableCache_RemovalDuringStore(t *testing.T) {
+	removals := map[string]func(c *ExpirableCache){
+		"Delete":     func(c *ExpirableCache) { c.Delete("k") },
+		"Invalidate": func(c *ExpirableCache) { c.Invalidate(func(key string) bool { return key == "k" }) },
+		"Purge":      func(c *ExpirableCache) { c.Purge() },
+	}
+	for name, remove := range removals {
+		t.Run(name, func(t *testing.T) {
+			ps := &mockPubSub{}
+			a, err := NewExpirableCache(EventBus(ps))
+			require.NoError(t, err)
+			clock := useTestClock(t, a)
+			b, err := NewExpirableCache(EventBus(ps))
+			require.NoError(t, err)
+			defer b.Close()
+			for _, c := range []*ExpirableCache{a, b} {
+				_, err = c.Get("k", func() (any, error) { return "v", nil })
+				require.NoError(t, err)
+			}
+			expire(t, clock, a, "k")
+
+			inStore, release := make(chan struct{}), make(chan struct{})
+			var hold, releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
+			reloaded := &heldValue{v: "v2", hold: func() { hold.Do(func() { close(inStore); <-release }) }}
+			stored, removed := make(chan struct{}), make(chan struct{})
+			go func() { defer close(stored); _, _ = a.Get("k", func() (any, error) { return reloaded, nil }) }()
+			waitClosed(t, inStore, "store did not reach the limit checks")
+			go func() { defer close(removed); remove(a) }()
+			require.Eventually(t, func() bool { return isClosed(removed) || parkedOnMutex(name) }, 5*time.Second, time.Millisecond,
+				"%s neither returned nor waited for store", name)
+			unblock()
+			waitClosed(t, stored, "store did not return")
+			waitClosed(t, removed, name+" did not return")
+			ps.Wait()
+
+			assert.Contains(t, ps.CalledKeys(), "k")
+			_, ok := a.Peek("k")
+			assert.False(t, ok, "the key is removed")
+			_, ok = b.Peek("k")
+			assert.False(t, ok, "the other instance drops the key")
+		})
+	}
+}
+
+// heldValue is a sized value whose Size runs hold first, so a test can stop store at its limit checks
+type heldValue struct {
+	v    string
+	hold func()
+}
+
+func (h *heldValue) Size() int {
+	if h.hold != nil {
+		h.hold()
+	}
+	return len(h.v)
+}
+
+// parkedOnMutex reports whether a goroutine waits on a mutex inside the ExpirableCache method named fn
+func parkedOnMutex(fn string) bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		header, _, _ := strings.Cut(g, "\n")
+		parked := strings.Contains(header, "[sync.Mutex.Lock") || strings.Contains(header, "[semacquire")
+		if parked && strings.Contains(g, "ExpirableCache") && strings.Contains(g, ")."+fn+"(") {
+			return true
+		}
+	}
+	return false
+}
+
+func waitClosed(t *testing.T, ch <-chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, msg)
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// testClock is the time source of a backend set by useTestClock, moved only by expire
+type testClock struct{ now atomic.Int64 }
+
+func (tc *testClock) Now() time.Time { return time.Unix(0, tc.now.Load()) }
+
+// useTestClock gives c a backend on a test clock, with an hour TTL and no purge
+func useTestClock(t *testing.T, c *ExpirableCache) *testClock {
+	t.Helper()
+	require.NoError(t, c.Close())
+	clock := &testClock{}
+	clock.now.Store(time.Now().UnixNano())
+	backend, err := cache.NewLoadingCache(cache.TTL(time.Hour), cache.Clock(clock.Now), cache.OnEvicted(c.onBackendEvicted))
+	require.NoError(t, err)
+	c.backend = backend
+	return clock
+}
+
+// expire moves the clock past the TTL, and checks the entry of key has expired and is still in the backend
+func expire(t *testing.T, clock *testClock, c *ExpirableCache, key string) {
+	t.Helper()
+	clock.now.Add(int64(2 * time.Hour))
+	_, ok := c.Peek(key)
+	require.False(t, ok, "entry of %q did not expire", key)
+	require.Contains(t, c.Keys(), key, "expired entry is still in the backend")
+}
+
+// TTL(0) expired every entry as it was stored
+func TestExpirableCache_ZeroTTL(t *testing.T) {
+	c, err := NewExpirableCache(TTL(0))
+	require.NoError(t, err)
+	defer c.Close()
+
+	loads := 0
+	for i := 0; i < 3; i++ {
+		v, err := c.Get("k", func() (any, error) { loads++; return "v", nil })
+		require.NoError(t, err)
+		assert.Equal(t, "v", v)
+	}
+	assert.Equal(t, 1, loads, "TTL(0) keeps the entry, the loader runs once")
+	v, ok := c.Peek("k")
+	assert.True(t, ok)
+	assert.Equal(t, "v", v)
+	assert.Equal(t, int64(2), c.Stat().Hits)
 }

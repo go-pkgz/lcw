@@ -50,6 +50,7 @@ func NewLoadingCache(options ...Option) (*LoadingCache, error) {
 		}
 		go func(done <-chan struct{}) {
 			ticker := time.NewTicker(res.purgeEvery)
+			defer ticker.Stop()
 			for {
 				select {
 				case <-done:

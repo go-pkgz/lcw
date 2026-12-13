@@ -143,6 +143,14 @@ defer cache.Close()
 - An `ExpirableCache` that replaces an expired entry, not yet cleaned up, with a newly loaded value does not
   publish the key. When the limits refuse the new value, it publishes the key, as the expired entry is gone.
 - `Close` of a v2 `ExpirableCache` removes its entries without publishing them, so the other instances keep theirs.
+- A `Scache` over such a cache publishes each `Flush` as one event, and the `Scache` of each other instance removes
+  its matching keys, also when the flushing instance holds none of them. Values loaded while the event arrives are
+  not kept, as with a local `Flush`. Make one `Scache` per cache: the event reaches the one made last. An instance
+  of an older lcw version takes the event as one more key to remove and keeps its own entries until they are
+  removed or expire.
+- Redis pub/sub keeps no messages, so an instance that is disconnected while another publishes misses those
+  removals. An `ExpirableCache` drops what it missed when the entries expire, an `LruCache` keeps them until they
+  are evicted or removed.
 
 ## Development
 
@@ -169,8 +177,9 @@ go test -race ./... && (cd v2 && go test -race ./...)
   are removed; with `TTL(0)` they never expire. In the v1 `ExpirableCache`, expired entries count against
   `MaxKeys` until they are removed, usually by the purge that runs every TTL/2, so a full cache takes no new keys
   until then.
-- `Stat` returns `CacheStat` with `Hits`, `Misses`, `Keys`, `Size` and `Errors`, all zero for `Nop`. A failed load
-  counts in `Errors`, not in `Misses`, and callers that waited for another caller's load of the same key count in
+- `Stat` returns `CacheStat` with `Hits`, `Misses`, `Keys`, `Size` and `Errors`, all zero for `Nop`. It is safe to
+  call while the cache is in use. The `CacheStat` the caches embed stays at zero, so read the statistics with
+  `Stat`. A failed load counts in `Errors`, not in `Misses`, and callers that waited for another caller's load of the same key count in
   neither. For `ExpirableCache`, `Keys` and `Keys()` include expired entries that are not cleaned up yet.
 - A v2 `ExpirableCache` with a TTL other than 0 keeps one goroutine running after `Close`, so create caches once,
   not per request or test.

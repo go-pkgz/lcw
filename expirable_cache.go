@@ -14,7 +14,9 @@ import (
 // ExpirableCache implements LoadingCache with TTL.
 type ExpirableCache struct {
 	options
-	CacheStat
+	CacheStat // not updated, Stat reports the statistics
+	counters
+	flushRelay
 	currentSize atomic.Int64
 	id          string
 	backend     *cache.LoadingCache
@@ -41,10 +43,6 @@ func NewExpirableCache(opts ...Option) (*ExpirableCache, error) {
 		}
 	}
 
-	if err := res.eventBus.Subscribe(res.onBusEvent); err != nil {
-		return nil, fmt.Errorf("can't subscribe to event bus: %w", err)
-	}
-
 	backend, err := cache.NewLoadingCache(
 		cache.MaxKeys(res.maxKeys),
 		cache.TTL(res.ttl),
@@ -56,6 +54,11 @@ func NewExpirableCache(opts ...Option) (*ExpirableCache, error) {
 	}
 	res.backend = backend
 
+	// subscribed once the backend exists, as the bus can deliver an event from another instance right away
+	if err := res.eventBus.Subscribe(res.onBusEvent); err != nil {
+		backend.Close()
+		return nil, fmt.Errorf("can't subscribe to event bus: %w", err)
+	}
 	return &res, nil
 }
 
@@ -75,7 +78,7 @@ func (c *ExpirableCache) onBackendEvicted(key string, value any) {
 // Get gets value by key or load with fn if not found in cache
 func (c *ExpirableCache) Get(key string, fn func() (any, error)) (data any, err error) {
 	if v, ok := c.backend.Get(key); ok {
-		atomic.AddInt64(&c.Hits, 1)
+		c.hits.Add(1)
 		return v, nil
 	}
 
@@ -85,16 +88,16 @@ func (c *ExpirableCache) Get(key string, fn func() (any, error)) (data any, err 
 	var replaced, stored, full bool
 	data, err = c.loads.do(key, func() (any, error) {
 		if v, ok := c.backend.Get(key); ok { // filled by the load we were waiting for
-			atomic.AddInt64(&c.Hits, 1)
+			c.hits.Add(1)
 			return v, nil
 		}
 
 		loaded, loadErr := fn()
 		if loadErr != nil {
-			atomic.AddInt64(&c.Errors, 1)
+			c.errors.Add(1)
 			return loaded, loadErr
 		}
-		atomic.AddInt64(&c.Misses, 1)
+		c.misses.Add(1)
 
 		expired, replaced, stored, full = c.store(key, loaded)
 		return loaded, nil
@@ -212,13 +215,12 @@ func (c *ExpirableCache) Keys() (res []string) {
 
 // Stat returns cache statistics
 func (c *ExpirableCache) Stat() CacheStat {
-	return CacheStat{
-		Hits:   c.Hits,
-		Misses: c.Misses,
-		Size:   c.size(),
-		Keys:   c.keys(),
-		Errors: c.Errors,
-	}
+	return c.stat(c.size(), c.keys())
+}
+
+// String formats the cache statistics
+func (c *ExpirableCache) String() string {
+	return c.Stat().String()
 }
 
 // Close kills cleanup goroutine
@@ -229,9 +231,18 @@ func (c *ExpirableCache) Close() error {
 
 // onBusEvent reacts on invalidation message triggered by event bus from another cache instance
 func (c *ExpirableCache) onBusEvent(id, key string) {
-	if id != c.id {
-		c.backend.Invalidate(key)
+	if id == c.id {
+		return
 	}
+	if c.relayFlush(key) {
+		return
+	}
+	c.backend.Invalidate(key)
+}
+
+// publishFlush sends a Scache Flush event to the other instances
+func (c *ExpirableCache) publishFlush(event string) {
+	_ = c.eventBus.Publish(c.id, event)
 }
 
 func (c *ExpirableCache) size() int64 {

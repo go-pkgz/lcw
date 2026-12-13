@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -17,7 +16,8 @@ const RedisValueSizeLimit = 512 * 1024 * 1024
 // RedisCache implements LoadingCache for Redis.
 type RedisCache struct {
 	options
-	CacheStat
+	CacheStat // not updated, Stat reports the statistics
+	counters
 	backend redis.UniversalClient
 	loads   loadGroup
 }
@@ -63,13 +63,13 @@ func (c *RedisCache) Get(key string, fn func() (any, error)) (data any, err erro
 	switch {
 	// RedisClient returns nil when find a key in DB
 	case getErr == nil:
-		atomic.AddInt64(&c.Hits, 1)
+		c.hits.Add(1)
 		return v, nil
 		// RedisClient returns redis.Nil when doesn't find a key in DB, load it below
 	case errors.Is(getErr, redis.Nil):
 		// RedisClient returns !nil when something goes wrong while get data
 	default:
-		atomic.AddInt64(&c.Errors, 1)
+		c.errors.Add(1)
 		return v, getErr
 	}
 
@@ -78,26 +78,26 @@ func (c *RedisCache) Get(key string, fn func() (any, error)) (data any, err erro
 		cached, cachedErr := c.backend.Get(context.Background(), c.fullKey(key)).Result()
 		switch {
 		case cachedErr == nil:
-			atomic.AddInt64(&c.Hits, 1) // filled by the load we were waiting for
+			c.hits.Add(1) // filled by the load we were waiting for
 			return cached, nil
 		case !errors.Is(cachedErr, redis.Nil): // a broken backend is not a miss, same as above
-			atomic.AddInt64(&c.Errors, 1)
+			c.errors.Add(1)
 			return cached, cachedErr
 		}
 
 		data, err := fn()
 		if err != nil {
-			atomic.AddInt64(&c.Errors, 1)
+			c.errors.Add(1)
 			return data, err
 		}
-		atomic.AddInt64(&c.Misses, 1)
+		c.misses.Add(1)
 
 		if !c.allowed(key, data) {
 			return data, nil
 		}
 
 		if _, setErr := c.backend.Set(context.Background(), c.fullKey(key), data, c.ttl).Result(); setErr != nil {
-			atomic.AddInt64(&c.Errors, 1)
+			c.errors.Add(1)
 			return data, setErr
 		}
 
@@ -156,13 +156,12 @@ func (c *RedisCache) Keys() (res []string) {
 
 // Stat returns cache statistics
 func (c *RedisCache) Stat() CacheStat {
-	return CacheStat{
-		Hits:   c.Hits,
-		Misses: c.Misses,
-		Size:   c.size(),
-		Keys:   c.keys(),
-		Errors: c.Errors,
-	}
+	return c.stat(c.size(), c.keys())
+}
+
+// String formats the cache statistics
+func (c *RedisCache) String() string {
+	return c.Stat().String()
 }
 
 // Close closes underlying connections

@@ -467,7 +467,6 @@ func TestCache_DeleteWithEvent(t *testing.T) {
 	}
 }
 
-// Stat runs while loads, hits and failed loads update the counters, and the counters add up once they are done
 func TestCache_StatDuringGet(t *testing.T) {
 	caches, teardown := cachesTestList(t)
 	defer teardown()
@@ -512,13 +511,11 @@ func TestCache_StatDuringGet(t *testing.T) {
 			assert.Equal(t, int64(100), stat.Hits)
 			assert.Equal(t, int64(100), stat.Misses)
 			assert.Equal(t, int64(100), stat.Errors)
-			assert.Equal(t, stat.String(), fmt.Sprint(c), "String reports the same statistics")
+			assert.Equal(t, CacheStat{Hits: 100, Misses: 100, Errors: 100}.String(), fmt.Sprint(c), "String reports the counters")
 		})
 	}
 }
 
-// eagerPubSub delivers an event from another cache instance while Subscribe runs, as a bus with a running
-// receiver can before the cache has finished its construction
 type eagerPubSub struct{}
 
 func (eagerPubSub) Subscribe(fn func(fromID, key string)) error {
@@ -528,7 +525,6 @@ func (eagerPubSub) Subscribe(fn func(fromID, key string)) error {
 
 func (eagerPubSub) Publish(string, string) error { return nil }
 
-// failingPubSub refuses the subscription
 type failingPubSub struct{}
 
 func (failingPubSub) Subscribe(func(fromID, key string)) error { return errors.New("subscribe failed") }

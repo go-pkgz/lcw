@@ -218,9 +218,9 @@ func (c *ExpirableCache) Stat() CacheStat {
 	return c.stat(c.size(), c.keys())
 }
 
-// String formats the cache statistics
+// String formats the hits, misses and errors, with no call to the backend, so it is safe in an OnEvicted handler
 func (c *ExpirableCache) String() string {
-	return c.Stat().String()
+	return c.stat(0, 0).String()
 }
 
 // Close kills cleanup goroutine

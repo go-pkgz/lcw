@@ -179,7 +179,7 @@ go test -race ./... && (cd v2 && go test -race ./...)
   until then.
 - `Stat` returns `CacheStat` with `Hits`, `Misses`, `Keys`, `Size` and `Errors`, all zero for `Nop`. It is safe to
   call while the cache is in use. The `CacheStat` the caches embed stays at zero, so read the statistics with
-  `Stat`. A failed load counts in `Errors`, not in `Misses`, and callers that waited for another caller's load of the same key count in
+  `Stat`. Formatting a cache with `%v` shows its hits, misses and errors, without a call to the backend. A failed load counts in `Errors`, not in `Misses`, and callers that waited for another caller's load of the same key count in
   neither. For `ExpirableCache`, `Keys` and `Keys()` include expired entries that are not cleaned up yet.
 - A v2 `ExpirableCache` with a TTL other than 0 keeps one goroutine running after `Close`, so create caches once,
   not per request or test.

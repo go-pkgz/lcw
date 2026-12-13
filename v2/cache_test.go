@@ -458,7 +458,6 @@ func TestCache_DeleteWithEvent(t *testing.T) {
 	}
 }
 
-// Stat runs while loads, hits and failed loads update the counters, and the counters add up once they are done
 func TestCache_StatDuringGet(t *testing.T) {
 	caches, teardown := cachesTestList[string](t)
 	defer teardown()
@@ -503,13 +502,11 @@ func TestCache_StatDuringGet(t *testing.T) {
 			assert.Equal(t, int64(100), stat.Hits)
 			assert.Equal(t, int64(100), stat.Misses)
 			assert.Equal(t, int64(100), stat.Errors)
-			assert.Equal(t, stat.String(), fmt.Sprint(c), "String reports the same statistics")
+			assert.Equal(t, CacheStat{Hits: 100, Misses: 100, Errors: 100}.String(), fmt.Sprint(c), "String reports the counters")
 		})
 	}
 }
 
-// eagerPubSub delivers an event from another cache instance while Subscribe runs, as a bus with a running
-// receiver can before the cache has finished its construction
 type eagerPubSub struct{}
 
 func (eagerPubSub) Subscribe(fn func(fromID, key string)) error {
@@ -519,12 +516,34 @@ func (eagerPubSub) Subscribe(fn func(fromID, key string)) error {
 
 func (eagerPubSub) Publish(string, string) error { return nil }
 
-// failingPubSub refuses the subscription
 type failingPubSub struct{}
 
 func (failingPubSub) Subscribe(func(fromID, key string)) error { return errors.New("subscribe failed") }
 
 func (failingPubSub) Publish(string, string) error { return nil }
+
+func TestExpirableCache_StringInOnEvicted(t *testing.T) {
+	o := NewOpts[string]()
+	var ec *ExpirableCache[string]
+	var logged []string
+	ec, err := NewExpirableCache(o.MaxKeys(1), o.OnEvicted(func(string, string) { logged = append(logged, fmt.Sprintf("evicted, cache %v", ec)) }))
+	require.NoError(t, err)
+	_, err = ec.Get("key", func() (string, error) { return "value", nil })
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		ec.Delete("key")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("formatting the cache in OnEvicted blocked")
+	}
+	assert.Equal(t, []string{"evicted, cache " + CacheStat{Misses: 1}.String()}, logged)
+	require.NoError(t, ec.Close())
+}
 
 func TestCache_EventDuringSubscribe(t *testing.T) {
 	o := NewOpts[string]()

@@ -207,7 +207,6 @@ func TestScache_LoadRecordReleased(t *testing.T) {
 	assert.Equal(t, 0, records(), "after a load")
 }
 
-// a Flush on one instance removes the matching keys of the other instances on the bus, also when it holds none of them
 func TestScache_FlushReachesOtherInstances(t *testing.T) {
 	o := NewOpts[[]byte]()
 	makeCaches := map[string]func(ps *mockPubSub) (LoadingCache[[]byte], error){
@@ -251,7 +250,6 @@ func TestScache_FlushReachesOtherInstances(t *testing.T) {
 			assert.Equal(t, "new", load(b, other, "new"), "a flush of the whole partition reaches it too")
 			assert.Equal(t, "old", load(b, otherSite, "new"))
 
-			// a load in progress on the other instance when the event comes is not kept
 			lcB.Delete(otherSite.String())
 			started, release, done := make(chan struct{}), make(chan struct{}), make(chan string)
 			go func() {
@@ -281,7 +279,6 @@ func TestScache_FlushReachesOtherInstances(t *testing.T) {
 	}
 }
 
-// a Flush of one empty scope removes the same keys on the other instances as on its own, not the whole partition
 func TestScache_FlushEmptyScopeReachesOtherInstances(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[[]byte]()
@@ -303,7 +300,6 @@ func TestScache_FlushEmptyScopeReachesOtherInstances(t *testing.T) {
 	assert.Equal(t, []string{NewKey("p").ID("one").Scopes("s1").String()}, lcB.Keys())
 }
 
-// a Close of the flushing cache while its Flush removes its own keys doesn't keep the other instances from the Flush
 func TestScache_FlushDuringClose(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[[]byte]()
@@ -333,7 +329,7 @@ func TestScache_FlushDuringClose(t *testing.T) {
 		a.Flush(Flusher("site").Scopes("s1"))
 		close(flushed)
 	}()
-	<-entered // the Flush is removing the key of a
+	<-entered
 	closed := make(chan struct{})
 	go func() {
 		_ = lcA.Close()
@@ -347,7 +343,6 @@ func TestScache_FlushDuringClose(t *testing.T) {
 	assert.Empty(t, lcB.Keys(), "the other instance removed the key only it held")
 }
 
-// a cache on the bus without a Scache, like an instance of an older version, takes a Flush event as a key to remove
 func TestScache_FlushEventWithoutScache(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[[]byte]()

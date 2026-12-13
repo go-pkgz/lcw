@@ -192,9 +192,9 @@ func (c *ExpirableCache[V]) Stat() CacheStat {
 	return c.stat(c.size(), c.keys())
 }
 
-// String formats the cache statistics
+// String formats the hits, misses and errors, with no call to the backend, so it is safe in an OnEvicted handler
 func (c *ExpirableCache[V]) String() string {
-	return c.Stat().String()
+	return c.stat(0, 0).String()
 }
 
 // Close removes all entries, calling OnEvicted for each of them, and publishes none of them on the event bus.

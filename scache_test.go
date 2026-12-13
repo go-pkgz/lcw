@@ -208,7 +208,6 @@ func TestScache_LoadRecordReleased(t *testing.T) {
 	assert.Equal(t, 0, records(), "after a load")
 }
 
-// a Flush on one instance removes the matching keys of the other instances on the bus, also when it holds none of them
 func TestScache_FlushReachesOtherInstances(t *testing.T) {
 	makeCaches := map[string]func(ps *mockPubSub) (LoadingCache, error){
 		"LruCache": func(ps *mockPubSub) (LoadingCache, error) { return NewLruCache(EventBus(ps)) },
@@ -251,7 +250,6 @@ func TestScache_FlushReachesOtherInstances(t *testing.T) {
 			assert.Equal(t, "new", load(b, other, "new"), "a flush of the whole partition reaches it too")
 			assert.Equal(t, "old", load(b, otherSite, "new"))
 
-			// a load in progress on the other instance when the event comes is not kept
 			lcB.Delete(otherSite.String())
 			started, release, done := make(chan struct{}), make(chan struct{}), make(chan string)
 			go func() {
@@ -281,7 +279,6 @@ func TestScache_FlushReachesOtherInstances(t *testing.T) {
 	}
 }
 
-// a Flush of one empty scope removes the same keys on the other instances as on its own, not the whole partition
 func TestScache_FlushEmptyScopeReachesOtherInstances(t *testing.T) {
 	ps := &mockPubSub{}
 	lcA, err := NewLruCache(EventBus(ps))
@@ -302,7 +299,6 @@ func TestScache_FlushEmptyScopeReachesOtherInstances(t *testing.T) {
 	assert.Equal(t, []string{NewKey("p").ID("one").Scopes("s1").String()}, lcB.Keys())
 }
 
-// a cache on the bus without a Scache, like an instance of an older version, takes a Flush event as a key to remove
 func TestScache_FlushEventWithoutScache(t *testing.T) {
 	ps := &mockPubSub{}
 	lcA, err := NewLruCache(EventBus(ps))

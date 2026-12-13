@@ -170,7 +170,6 @@ func TestRedisCacheCreationErrors(t *testing.T) {
 	rcInt, err := NewRedisCache[int](nil)
 	require.EqualError(t, err, "can't store non-string types in Redis cache")
 	assert.Nil(t, rcInt)
-	// interface types, error expected
 	rcAny, err := NewRedisCache[any](nil)
 	require.EqualError(t, err, "can't store non-string types in Redis cache")
 	assert.Nil(t, rcAny)

@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -204,6 +205,158 @@ func TestScache_LoadRecordReleased(t *testing.T) {
 	_, err = lc.Get(key, func() ([]byte, error) { return []byte("value"), nil })
 	require.NoError(t, err)
 	assert.Equal(t, 0, records(), "after a load")
+}
+
+func TestScache_FlushReachesOtherInstances(t *testing.T) {
+	o := NewOpts[[]byte]()
+	makeCaches := map[string]func(ps *mockPubSub) (LoadingCache[[]byte], error){
+		"LruCache": func(ps *mockPubSub) (LoadingCache[[]byte], error) { return NewLruCache(o.EventBus(ps)) },
+		"ExpirableCache": func(ps *mockPubSub) (LoadingCache[[]byte], error) {
+			return NewExpirableCache(o.EventBus(ps), o.TTL(time.Hour))
+		},
+	}
+	for name, makeCache := range makeCaches {
+		t.Run(name, func(t *testing.T) {
+			ps := &mockPubSub{}
+			lcA, err := makeCache(ps)
+			require.NoError(t, err)
+			defer lcA.Close()
+			lcB, err := makeCache(ps)
+			require.NoError(t, err)
+			defer lcB.Close()
+			a, b := NewScache[[]byte](lcA), NewScache[[]byte](lcB)
+
+			load := func(c *Scache[[]byte], key Key, val string) string {
+				res, err := c.Get(key, func() ([]byte, error) { return []byte(val), nil })
+				require.NoError(t, err)
+				return string(res)
+			}
+			post := NewKey("site").ID("post").Scopes("site", "post-url")
+			other := NewKey("site").ID("other").Scopes("site", "other-url")
+			otherSite := NewKey("site2").ID("post").Scopes("site2", "post-url")
+			for _, k := range []Key{post, other, otherSite} {
+				load(b, k, "old")
+			}
+			require.Empty(t, lcA.Keys(), "the flushing instance holds no keys")
+
+			a.Flush(Flusher("site").Scopes("post-url"))
+			ps.Wait()
+			assert.Equal(t, "new", load(b, post, "new"), "the matching key is gone from the other instance")
+			assert.Equal(t, "old", load(b, other, "new"), "a key of another scope stays")
+			assert.Equal(t, "old", load(b, otherSite, "new"), "a key of another partition stays")
+
+			a.Flush(Flusher("site"))
+			ps.Wait()
+			assert.Equal(t, "new", load(b, other, "new"), "a flush of the whole partition reaches it too")
+			assert.Equal(t, "old", load(b, otherSite, "new"))
+
+			lcB.Delete(otherSite.String())
+			started, release, done := make(chan struct{}), make(chan struct{}), make(chan string)
+			go func() {
+				res, err := b.Get(otherSite, func() ([]byte, error) {
+					close(started)
+					<-release
+					return []byte("during"), nil
+				})
+				assert.NoError(t, err)
+				done <- string(res)
+			}()
+			<-started
+			a.Flush(Flusher("site2").Scopes("post-url"))
+			ps.Wait()
+			close(release)
+			assert.Equal(t, "during", <-done, "the caller gets what it loaded")
+			assert.Equal(t, "after", load(b, otherSite, "after"), "the value loaded during the flush was not kept")
+
+			flushEvents := 0
+			for _, k := range ps.CalledKeys() {
+				if strings.HasPrefix(k, flushPrefix) {
+					flushEvents++
+				}
+			}
+			assert.Equal(t, 3, flushEvents, "one event per Flush, the receiving instance sends none back")
+		})
+	}
+}
+
+func TestScache_FlushEmptyScopeReachesOtherInstances(t *testing.T) {
+	ps := &mockPubSub{}
+	o := NewOpts[[]byte]()
+	lcA, err := NewLruCache(o.EventBus(ps))
+	require.NoError(t, err)
+	lcB, err := NewLruCache(o.EventBus(ps))
+	require.NoError(t, err)
+	a, b := NewScache[[]byte](lcA), NewScache[[]byte](lcB)
+	for _, c := range []*Scache[[]byte]{a, b} {
+		for _, k := range []Key{NewKey("p").ID("one").Scopes("s1"), NewKey("p").ID("two").Scopes("s1", "")} {
+			_, err = c.Get(k, func() ([]byte, error) { return []byte("value"), nil })
+			require.NoError(t, err)
+		}
+	}
+
+	a.Flush(Flusher("p").Scopes(""))
+	ps.Wait()
+	assert.Equal(t, []string{NewKey("p").ID("one").Scopes("s1").String()}, lcA.Keys())
+	assert.Equal(t, []string{NewKey("p").ID("one").Scopes("s1").String()}, lcB.Keys())
+}
+
+func TestScache_FlushDuringClose(t *testing.T) {
+	ps := &mockPubSub{}
+	o := NewOpts[[]byte]()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	lcA, err := NewExpirableCache(o.EventBus(ps), o.TTL(time.Hour), o.OnEvicted(func(string, []byte) {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}))
+	require.NoError(t, err)
+	lcB, err := NewExpirableCache(o.EventBus(ps), o.TTL(time.Hour))
+	require.NoError(t, err)
+	defer lcB.Close()
+	a, b := NewScache[[]byte](lcA), NewScache[[]byte](lcB)
+	load := func(c *Scache[[]byte], id string) {
+		_, err := c.Get(NewKey("site").ID(id).Scopes("s1"), func() ([]byte, error) { return []byte("value"), nil })
+		require.NoError(t, err)
+	}
+	load(a, "held-by-both")
+	load(b, "held-by-both")
+	load(b, "held-by-b")
+
+	flushed := make(chan struct{})
+	go func() {
+		a.Flush(Flusher("site").Scopes("s1"))
+		close(flushed)
+	}()
+	<-entered
+	closed := make(chan struct{})
+	go func() {
+		_ = lcA.Close()
+		close(closed)
+	}()
+	require.Eventually(t, lcA.closed.Load, time.Second, time.Millisecond, "Close has started")
+	close(release)
+	<-flushed
+	<-closed
+	ps.Wait()
+	assert.Empty(t, lcB.Keys(), "the other instance removed the key only it held")
+}
+
+func TestScache_FlushEventWithoutScache(t *testing.T) {
+	ps := &mockPubSub{}
+	o := NewOpts[[]byte]()
+	lcA, err := NewLruCache(o.EventBus(ps))
+	require.NoError(t, err)
+	lcB, err := NewLruCache(o.EventBus(ps))
+	require.NoError(t, err)
+	a := NewScache[[]byte](lcA)
+	_, err = lcB.Get("plain", func() ([]byte, error) { return []byte("value"), nil })
+	require.NoError(t, err)
+
+	a.Flush(Flusher("site"))
+	ps.Wait()
+	assert.Equal(t, []string{"plain"}, lcB.Keys())
 }
 
 func TestScache_FlushFailed(t *testing.T) {

@@ -54,15 +54,24 @@ jobs:
           ENABLE_REDIS_TESTS: "true"
         working-directory: v2
 
+      - name: test on 32-bit
+        # 64-bit atomics need 8-byte alignment there, which only a 32-bit build shows
+        run: |
+          go test -timeout=120s ./...
+          cd v2 && go test -timeout=120s ./...
+        env:
+          GOARCH: "386"
+          TZ: "America/Chicago"
+
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.15.0
+          version: v2.16.0
 
       - name: golangci-lint for v2
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.15.0
+          version: v2.16.0
           working-directory: v2
 
       - name: submit coverage

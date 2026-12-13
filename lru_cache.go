@@ -13,7 +13,9 @@ import (
 // LruCache wraps lru.LruCache with loading cache Get and size limits
 type LruCache struct {
 	options
-	CacheStat
+	CacheStat // not updated, Stat reports the statistics
+	counters
+	flushRelay
 	backend     *lru.Cache
 	currentSize atomic.Int64
 	id          string // uuid identifying cache instance
@@ -41,10 +43,6 @@ func NewLruCache(opts ...Option) (*LruCache, error) {
 }
 
 func (c *LruCache) init() error {
-	if err := c.eventBus.Subscribe(c.onBusEvent); err != nil {
-		return fmt.Errorf("can't subscribe to event bus: %w", err)
-	}
-
 	onEvicted := func(key any, value any) {
 		if c.onEvicted != nil {
 			c.onEvicted(key.(string), value)
@@ -65,13 +63,17 @@ func (c *LruCache) init() error {
 		return fmt.Errorf("failed to make lru cache backend: %w", err)
 	}
 
+	// subscribed once the backend exists, as the bus can deliver an event from another instance right away
+	if err := c.eventBus.Subscribe(c.onBusEvent); err != nil {
+		return fmt.Errorf("can't subscribe to event bus: %w", err)
+	}
 	return nil
 }
 
 // Get gets value by key or load with fn if not found in cache
 func (c *LruCache) Get(key string, fn func() (any, error)) (data any, err error) {
 	if v, ok := c.backend.Get(key); ok {
-		atomic.AddInt64(&c.Hits, 1)
+		c.hits.Add(1)
 		return v, nil
 	}
 
@@ -79,17 +81,17 @@ func (c *LruCache) Get(key string, fn func() (any, error)) (data any, err error)
 	// otherwise each of them would add the value and count its size again
 	return c.loads.do(key, func() (any, error) {
 		if v, ok := c.backend.Get(key); ok { // filled by the load we were waiting for
-			atomic.AddInt64(&c.Hits, 1)
+			c.hits.Add(1)
 			return v, nil
 		}
 
 		data, err := fn()
 		if err != nil {
-			atomic.AddInt64(&c.Errors, 1)
+			c.errors.Add(1)
 			return data, err
 		}
 
-		atomic.AddInt64(&c.Misses, 1)
+		c.misses.Add(1)
 
 		if !c.allowed(key, data) {
 			return data, nil
@@ -147,13 +149,12 @@ func (c *LruCache) Keys() (res []string) {
 
 // Stat returns cache statistics
 func (c *LruCache) Stat() CacheStat {
-	return CacheStat{
-		Hits:   c.Hits,
-		Misses: c.Misses,
-		Size:   c.size(),
-		Keys:   c.keys(),
-		Errors: c.Errors,
-	}
+	return c.stat(c.size(), c.keys())
+}
+
+// String formats the hits, misses and errors, with no call to the backend, so it is safe in an OnEvicted handler
+func (c *LruCache) String() string {
+	return c.stat(0, 0).String()
 }
 
 // Close does nothing for this type of cache
@@ -163,9 +164,20 @@ func (c *LruCache) Close() error {
 
 // onBusEvent reacts on invalidation message triggered by event bus from another cache instance
 func (c *LruCache) onBusEvent(id, key string) {
-	if id != c.id && c.backend.Contains(key) { // prevent reaction on event from this cache
+	if id == c.id { // prevent reaction on event from this cache
+		return
+	}
+	if c.relayFlush(key) {
+		return
+	}
+	if c.backend.Contains(key) {
 		c.backend.Remove(key)
 	}
+}
+
+// publishFlush sends a Scache Flush event to the other instances
+func (c *LruCache) publishFlush(event string) {
+	_ = c.eventBus.Publish(c.id, event)
 }
 
 func (c *LruCache) size() int64 {

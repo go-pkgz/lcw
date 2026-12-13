@@ -1,6 +1,7 @@
 package lcw
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
 	"runtime"
@@ -455,6 +456,108 @@ func TestCache_DeleteWithEvent(t *testing.T) {
 			assert.Equal(t, 1, evCount)
 		})
 	}
+}
+
+func TestCache_StatDuringGet(t *testing.T) {
+	caches, teardown := cachesTestList[string](t)
+	defer teardown()
+
+	for _, c := range caches {
+		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
+			done := make(chan struct{})
+			var reader sync.WaitGroup
+			reader.Add(1)
+			go func() {
+				defer reader.Done()
+				for {
+					select {
+					case <-done:
+						return
+					default:
+						_ = c.Stat()
+						_ = fmt.Sprint(c)
+					}
+				}
+			}()
+			var wg sync.WaitGroup
+			for i := 0; i < 4; i++ {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					for j := 0; j < 25; j++ {
+						key := fmt.Sprintf("key-%d-%d", i, j)
+						_, err := c.Get(key, func() (string, error) { return "value", nil })
+						assert.NoError(t, err)
+						_, err = c.Get(key, func() (string, error) { return "other", nil })
+						assert.NoError(t, err)
+						_, err = c.Get("failed-"+key, func() (string, error) { return "", errors.New("failed") })
+						assert.Error(t, err)
+					}
+				}(i)
+			}
+			wg.Wait()
+			close(done)
+			reader.Wait()
+			stat := c.Stat()
+			assert.Equal(t, int64(100), stat.Hits)
+			assert.Equal(t, int64(100), stat.Misses)
+			assert.Equal(t, int64(100), stat.Errors)
+			assert.Equal(t, CacheStat{Hits: 100, Misses: 100, Errors: 100}.String(), fmt.Sprint(c), "String reports the counters")
+		})
+	}
+}
+
+type eagerPubSub struct{}
+
+func (eagerPubSub) Subscribe(fn func(fromID, key string)) error {
+	fn("another-cache", "key")
+	return nil
+}
+
+func (eagerPubSub) Publish(string, string) error { return nil }
+
+type failingPubSub struct{}
+
+func (failingPubSub) Subscribe(func(fromID, key string)) error { return errors.New("subscribe failed") }
+
+func (failingPubSub) Publish(string, string) error { return nil }
+
+func TestExpirableCache_StringInOnEvicted(t *testing.T) {
+	o := NewOpts[string]()
+	var ec *ExpirableCache[string]
+	var logged []string
+	ec, err := NewExpirableCache(o.MaxKeys(1), o.OnEvicted(func(string, string) { logged = append(logged, fmt.Sprintf("evicted, cache %v", ec)) }))
+	require.NoError(t, err)
+	_, err = ec.Get("key", func() (string, error) { return "value", nil })
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		ec.Delete("key")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("formatting the cache in OnEvicted blocked")
+	}
+	assert.Equal(t, []string{"evicted, cache " + CacheStat{Misses: 1}.String()}, logged)
+	require.NoError(t, ec.Close())
+}
+
+func TestCache_EventDuringSubscribe(t *testing.T) {
+	o := NewOpts[string]()
+	lc, err := NewLruCache(o.EventBus(eagerPubSub{}))
+	require.NoError(t, err)
+	defer lc.Close()
+	ec, err := NewExpirableCache(o.EventBus(eagerPubSub{}))
+	require.NoError(t, err)
+	defer ec.Close()
+
+	_, err = NewLruCache(o.EventBus(failingPubSub{}))
+	require.EqualError(t, err, "can't subscribe to event bus: subscribe failed")
+	_, err = NewExpirableCache(o.EventBus(failingPubSub{}))
+	require.EqualError(t, err, "can't subscribe to event bus: subscribe failed")
 }
 
 func TestCache_Stats(t *testing.T) {

@@ -170,6 +170,12 @@ func TestRedisCacheCreationErrors(t *testing.T) {
 	rcInt, err := NewRedisCache[int](nil)
 	require.EqualError(t, err, "can't store non-string types in Redis cache")
 	assert.Nil(t, rcInt)
+	rcAny, err := NewRedisCache[any](nil)
+	require.EqualError(t, err, "can't store non-string types in Redis cache")
+	assert.Nil(t, rcAny)
+	rcStringer, err := NewRedisCache[fmt.Stringer](nil)
+	require.EqualError(t, err, "can't store non-string types in Redis cache")
+	assert.Nil(t, rcStringer)
 }
 
 func TestRedisCache_BadOptions(t *testing.T) {

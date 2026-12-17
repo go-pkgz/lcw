@@ -193,7 +193,6 @@ func (c *ExpirableCache) Purge() {
 	for key, value := range removed {
 		c.onBackendEvicted(key, value)
 	}
-	c.currentSize.Store(0)
 }
 
 // Delete cache item by key

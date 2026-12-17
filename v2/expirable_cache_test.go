@@ -575,3 +575,43 @@ func TestExpirableCache_CloseDuringDelete(t *testing.T) {
 	assert.Equal(t, []string{"k"}, ps.CalledKeys(), "Delete of the key is published once, Close publishes nothing")
 	assert.Equal(t, 0, c.Stat().Keys)
 }
+
+// Close reset the size of a load counted during its eviction callback
+func TestExpirableCache_CloseKeepsSizeOfLoadInFlight(t *testing.T) {
+	o := NewOpts[*heldValue]()
+	inEvict, releaseEvict := make(chan struct{}), make(chan struct{})
+	inStore, releaseStore := make(chan struct{}), make(chan struct{})
+	var holdEvict, holdStore, unblockEvict, unblockStore sync.Once
+	defer unblockEvict.Do(func() { close(releaseEvict) })
+	defer unblockStore.Do(func() { close(releaseStore) })
+	c, err := NewExpirableCache(o.TTL(0), o.OnEvicted(func(key string, _ *heldValue) {
+		if key == "a" {
+			holdEvict.Do(func() { close(inEvict); <-releaseEvict })
+		}
+	}))
+	require.NoError(t, err)
+	_, err = c.Get("a", func() (*heldValue, error) { return &heldValue{v: "0123456789"}, nil })
+	require.NoError(t, err)
+
+	loaded, closed := make(chan struct{}), make(chan struct{})
+	b := &heldValue{v: "abcdefghij", hold: func() { holdStore.Do(func() { close(inStore); <-releaseStore }) }}
+	go func() {
+		defer close(loaded)
+		_, _ = c.Get("b", func() (*heldValue, error) { return b, nil })
+	}()
+	waitClosed(t, inStore, "store did not reach the limit checks")
+	go func() {
+		defer close(closed)
+		_ = c.Close()
+	}()
+	waitClosed(t, inEvict, "Close did not reach OnEvicted")
+	unblockStore.Do(func() { close(releaseStore) })
+	require.Eventually(t, func() bool { return c.currentSize.Load() == 20 }, 5*time.Second, time.Millisecond,
+		"store did not count the size of b")
+	unblockEvict.Do(func() { close(releaseEvict) })
+	waitClosed(t, closed, "Close did not return")
+	waitClosed(t, loaded, "Get did not return")
+
+	assert.Equal(t, []string{"b"}, c.Keys())
+	assert.Equal(t, int64(10), c.Stat().Size)
+}

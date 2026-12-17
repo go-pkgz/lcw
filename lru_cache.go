@@ -120,7 +120,6 @@ func (c *LruCache) Peek(key string) (any, bool) {
 // Purge clears the cache completely.
 func (c *LruCache) Purge() {
 	c.backend.Purge()
-	c.currentSize.Store(0)
 }
 
 // Invalidate removes keys with passed predicate fn, i.e. fn(key) should be true to get evicted

@@ -202,7 +202,6 @@ func (c *ExpirableCache[V]) String() string {
 func (c *ExpirableCache[V]) Close() error {
 	c.closed.Store(true)
 	c.backend.Purge()
-	c.currentSize.Store(0)
 	return nil
 }
 

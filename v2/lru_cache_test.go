@@ -90,6 +90,27 @@ func TestLruCache_BadOptions(t *testing.T) {
 	assert.EqualError(t, err, "failed to set cache option: negative ttl")
 }
 
+// a value loaded while Purge ran its callbacks lost its size to a reset of the counter after them
+func TestLruCache_PurgeKeepsSizeOfLoadDuringCallbacks(t *testing.T) {
+	var c *LruCache[string]
+	c, err := NewLruCache(NewOpts[string]().OnEvicted(func(key, _ string) {
+		if key != "a" {
+			return
+		}
+		_, err := c.Get("b", func() (string, error) { return "abcdefghij", nil })
+		require.NoError(t, err)
+	}))
+	require.NoError(t, err)
+	defer c.Close()
+	_, err = c.Get("a", func() (string, error) { return "0123456789", nil })
+	require.NoError(t, err)
+
+	c.Purge()
+
+	assert.Equal(t, []string{"b"}, c.Keys())
+	assert.Equal(t, int64(10), c.Stat().Size)
+}
+
 func TestLruCache_MaxKeysWithBus(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[string]()

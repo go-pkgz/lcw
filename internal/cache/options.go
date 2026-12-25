@@ -3,52 +3,30 @@ package cache
 import "time"
 
 // Option func type
-type Option func(lc *LoadingCache) error
+type Option func(lc *LoadingCache)
 
-// OnEvicted called automatically for expired and manually deleted entries
+// OnEvicted sets the func DeleteExpired calls for every entry it removes
 func OnEvicted(fn func(key string, value any)) Option {
-	return func(lc *LoadingCache) error {
-		lc.onEvicted = fn
-		return nil
-	}
+	return func(lc *LoadingCache) { lc.onEvicted = fn }
 }
 
-// PurgeEvery functional option defines purge interval
-// by default it is 0, i.e. never. If MaxKeys set to any non-zero this default will be 5minutes
+// PurgeEvery sets how often expired entries are removed. By default it is 0, i.e. never.
 func PurgeEvery(interval time.Duration) Option {
-	return func(lc *LoadingCache) error {
-		lc.purgeEvery = interval
-		return nil
-	}
+	return func(lc *LoadingCache) { lc.purgeEvery = interval }
 }
 
-// MaxKeys functional option defines how many keys to keep.
-// By default it is 0, which means unlimited.
-// If any non-zero MaxKeys set, default PurgeEvery will be set to 5 minutes
-func MaxKeys(maximum int) Option {
-	return func(lc *LoadingCache) error {
-		lc.maxKeys = int64(maximum)
-		return nil
-	}
-}
-
-// Clock functional option defines the source of the current time, time.Now by default.
+// Clock sets the source of the current time, time.Now by default.
 func Clock(now func() time.Time) Option {
-	return func(lc *LoadingCache) error {
-		lc.now = now
-		return nil
-	}
+	return func(lc *LoadingCache) { lc.now = now }
 }
 
-// TTL functional option defines TTL for all cache entries.
-// By default it is set to 10 years, sane option for expirable cache might be 5 minutes.
-// TTL of 0 means the same as the default, entries do not expire.
+// TTL sets how long an entry is kept.
+// TTL of 0 means the same as the default of 10 years, entries do not expire.
 func TTL(ttl time.Duration) Option {
-	return func(lc *LoadingCache) error {
+	return func(lc *LoadingCache) {
 		if ttl == 0 {
 			ttl = noEvictionTTL
 		}
 		lc.ttl = ttl
-		return nil
 	}
 }

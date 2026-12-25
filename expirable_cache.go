@@ -43,20 +43,19 @@ func NewExpirableCache(opts ...Option) (*ExpirableCache, error) {
 		}
 	}
 
-	backend, err := cache.NewLoadingCache(
-		cache.MaxKeys(res.maxKeys),
+	purgeEvery := res.ttl / 2
+	if purgeEvery == 0 && res.maxKeys > 0 { // a TTL of a nanosecond, or none
+		purgeEvery = 5 * time.Minute
+	}
+	res.backend = cache.NewLoadingCache(
 		cache.TTL(res.ttl),
-		cache.PurgeEvery(res.ttl/2),
+		cache.PurgeEvery(purgeEvery),
 		cache.OnEvicted(res.onBackendEvicted),
 	)
-	if err != nil {
-		return nil, fmt.Errorf("error creating backend: %w", err)
-	}
-	res.backend = backend
 
 	// subscribed once the backend exists, as the bus can deliver an event from another instance right away
 	if err := res.eventBus.Subscribe(res.onBusEvent); err != nil {
-		backend.Close()
+		res.backend.Close()
 		return nil, fmt.Errorf("can't subscribe to event bus: %w", err)
 	}
 	return &res, nil
@@ -181,7 +180,7 @@ func (c *ExpirableCache) Invalidate(fn func(key string) bool) {
 
 // Peek returns the key value (or undefined if not found) without updating the "recently used"-ness of the key.
 func (c *ExpirableCache) Peek(key string) (any, bool) {
-	return c.backend.Peek(key)
+	return c.backend.Get(key)
 }
 
 // Purge clears the cache completely.
@@ -236,7 +235,9 @@ func (c *ExpirableCache) onBusEvent(id, key string) {
 	if c.relayFlush(key) {
 		return
 	}
-	c.backend.Invalidate(key)
+	if value, ok := c.backend.Remove(key); ok {
+		c.onBackendEvicted(key, value)
+	}
 }
 
 // publishFlush sends a Scache Flush event to the other instances

@@ -1,155 +1,79 @@
-// Package cache implements LoadingCache.
-//
-// Support LRC TTL-based eviction.
+// Package cache keeps values in memory until they expire.
 package cache
 
 import (
-	"fmt"
-	"sort"
 	"sync"
 	"time"
 )
 
-// LoadingCache provides expirable loading cache with LRC eviction.
+// LoadingCache is a thread-safe storage of expirable values. It has no limit on their number or size.
 type LoadingCache struct {
 	purgeEvery time.Duration
 	ttl        time.Duration
-	maxKeys    int64
 	done       chan struct{}
 	onEvicted  func(key string, value any)
 	now        func() time.Time
 
 	mu   sync.Mutex
-	data map[string]*cacheItem
+	data map[string]cacheItem
+}
+
+type cacheItem struct {
+	expiresAt time.Time
+	data      any
 }
 
 // noEvictionTTL - very long ttl to prevent eviction
 const noEvictionTTL = time.Hour * 24 * 365 * 10
 
-// NewLoadingCache returns a new expirable LRC cache, activates purge with purgeEvery (0 to never purge).
-// Default MaxKeys is unlimited (0).
-func NewLoadingCache(options ...Option) (*LoadingCache, error) {
+// NewLoadingCache returns a new expirable cache, which removes expired entries every purgeEvery (0 to never do it).
+func NewLoadingCache(options ...Option) *LoadingCache {
 	res := LoadingCache{
-		data:       map[string]*cacheItem{},
-		ttl:        noEvictionTTL,
-		purgeEvery: 0,
-		maxKeys:    0,
-		done:       make(chan struct{}),
-		now:        time.Now,
+		data: map[string]cacheItem{},
+		ttl:  noEvictionTTL,
+		done: make(chan struct{}),
+		now:  time.Now,
 	}
-
 	for _, opt := range options {
-		if err := opt(&res); err != nil {
-			return nil, fmt.Errorf("failed to set cache option: %w", err)
-		}
+		opt(&res)
 	}
 
-	if res.maxKeys > 0 || res.purgeEvery > 0 {
-		if res.purgeEvery == 0 {
-			res.purgeEvery = time.Minute * 5 // non-zero purge enforced because maxKeys defined
-		}
-		go func(done <-chan struct{}) {
+	if res.purgeEvery > 0 {
+		go func() {
 			ticker := time.NewTicker(res.purgeEvery)
 			defer ticker.Stop()
 			for {
 				select {
-				case <-done:
+				case <-res.done:
 					return
 				case <-ticker.C:
-					res.mu.Lock()
-					evicted := res.purge(res.maxKeys)
-					res.mu.Unlock()
-					res.notifyEvicted(evicted)
+					res.DeleteExpired()
 				}
 			}
-		}(res.done)
+		}()
 	}
-	return &res, nil
+	return &res
 }
 
-// Set key
+// Set adds the value, or replaces the value and the expiration time of an existing key
 func (c *LoadingCache) Set(key string, value any) {
 	c.mu.Lock()
-
-	now := c.now()
-	if _, ok := c.data[key]; !ok {
-		c.data[key] = &cacheItem{}
-	}
-	c.data[key].data = value
-	c.data[key].expiresAt = now.Add(c.ttl)
-
-	// Enforced purge call in addition the one from the ticker
-	// to limit the worst-case scenario with a lot of sets in the
-	// short period of time (between two timed purge calls)
-	var evicted []evictedItem
-	if c.maxKeys > 0 && int64(len(c.data)) >= c.maxKeys*2 {
-		evicted = c.purge(c.maxKeys)
-	}
-	c.mu.Unlock()
-
-	c.notifyEvicted(evicted)
+	defer c.mu.Unlock()
+	c.data[key] = cacheItem{data: value, expiresAt: c.now().Add(c.ttl)}
 }
 
-// Get returns the key value
+// Get returns the value of the key unless it is missing or expired
 func (c *LoadingCache) Get(key string) (any, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	value, ok := c.getValue(key)
-	if !ok {
+	item, ok := c.data[key]
+	if !ok || c.now().After(item.expiresAt) {
 		return nil, false
 	}
-	return value, ok
+	return item.data, true
 }
 
-// Peek returns the key value (or undefined if not found) without updating the "recently used"-ness of the key.
-func (c *LoadingCache) Peek(key string) (any, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	value, ok := c.getValue(key)
-	if !ok {
-		return nil, false
-	}
-	return value, ok
-}
-
-// Invalidate key (item) from the cache
-func (c *LoadingCache) Invalidate(key string) {
-	c.mu.Lock()
-	var evicted []evictedItem
-	if value, ok := c.data[key]; ok {
-		delete(c.data, key)
-		evicted = append(evicted, evictedItem{key: key, value: value.data})
-	}
-	c.mu.Unlock()
-
-	c.notifyEvicted(evicted)
-}
-
-// InvalidateFn deletes multiple keys if predicate is true
-func (c *LoadingCache) InvalidateFn(fn func(key string) bool) {
-	// predicate runs outside the lock, it may call back into the cache
-	keys := c.Keys()
-	matched := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if fn(key) {
-			matched = append(matched, key)
-		}
-	}
-
-	c.mu.Lock()
-	evicted := make([]evictedItem, 0, len(matched))
-	for _, key := range matched {
-		if value, ok := c.data[key]; ok {
-			delete(c.data, key)
-			evicted = append(evicted, evictedItem{key: key, value: value.data})
-		}
-	}
-	c.mu.Unlock()
-
-	c.notifyEvicted(evicted)
-}
-
-// Keys return slice of current keys in the cache
+// Keys returns the keys of all entries, expired ones included
 func (c *LoadingCache) Keys() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -160,40 +84,22 @@ func (c *LoadingCache) Keys() []string {
 	return keys
 }
 
-// get value respecting the expiration, should be called with lock
-func (c *LoadingCache) getValue(key string) (any, bool) {
-	value, ok := c.data[key]
-	if !ok {
-		return nil, false
-	}
-	if c.now().After(c.data[key].expiresAt) {
-		return nil, false
-	}
-	return value.data, ok
-}
-
-// Purge clears the cache completely.
-func (c *LoadingCache) Purge() {
+// Remove deletes the key and returns its value, expired or not.
+// It does not call OnEvicted, the caller handles the removed value.
+func (c *LoadingCache) Remove(key string) (value any, removed bool) {
 	c.mu.Lock()
-
-	// to release the memory, as otherwise old map would store same amount of entries to prevent reallocations
-	oldData := c.data
-	c.data = make(map[string]*cacheItem)
-	c.mu.Unlock()
-
-	evicted := make([]evictedItem, 0, len(oldData))
-	for k, v := range oldData {
-		evicted = append(evicted, evictedItem{key: k, value: v.data})
-	}
-	c.notifyEvicted(evicted)
+	defer c.mu.Unlock()
+	item, ok := c.data[key]
+	delete(c.data, key)
+	return item.data, ok
 }
 
 // RemoveAll deletes every entry and returns their values, expired or not.
-// Unlike Purge it does not call OnEvicted, the caller handles the removed values.
+// It does not call OnEvicted, the caller handles the removed values.
 func (c *LoadingCache) RemoveAll() map[string]any {
 	c.mu.Lock()
 	oldData := c.data
-	c.data = make(map[string]*cacheItem)
+	c.data = make(map[string]cacheItem) // a new map, as the old one keeps the memory of its entries when emptied
 	c.mu.Unlock()
 
 	removed := make(map[string]any, len(oldData))
@@ -203,37 +109,35 @@ func (c *LoadingCache) RemoveAll() map[string]any {
 	return removed
 }
 
-// Remove deletes the key and returns its value, expired or not.
-// Unlike Invalidate it does not call OnEvicted, the caller handles the removed value.
-func (c *LoadingCache) Remove(key string) (value any, removed bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	item, ok := c.data[key]
-	if !ok {
-		return nil, false
-	}
-	delete(c.data, key)
-	return item.data, true
-}
-
-// DeleteExpired clears cache of expired items
+// DeleteExpired removes the expired entries, then calls OnEvicted for each of them.
+// It is called without the lock, as it is external code and may call back into the cache.
 func (c *LoadingCache) DeleteExpired() {
+	expired := map[string]any{}
 	c.mu.Lock()
-	evicted := c.purge(0)
+	for key, item := range c.data {
+		if c.now().After(item.expiresAt) {
+			delete(c.data, key)
+			expired[key] = item.data
+		}
+	}
 	c.mu.Unlock()
 
-	c.notifyEvicted(evicted)
+	if c.onEvicted == nil {
+		return
+	}
+	for key, value := range expired {
+		c.onEvicted(key, value)
+	}
 }
 
-// ItemCount return count of items in cache
+// ItemCount returns the number of entries, expired ones included
 func (c *LoadingCache) ItemCount() int {
 	c.mu.Lock()
-	n := len(c.data)
-	c.mu.Unlock()
-	return n
+	defer c.mu.Unlock()
+	return len(c.data)
 }
 
-// Close cleans the cache and destroys running goroutines
+// Close stops the removal of expired entries, the entries stay. It may be called more than once.
 func (c *LoadingCache) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -244,74 +148,4 @@ func (c *LoadingCache) Close() {
 	default:
 	}
 	close(c.done)
-}
-
-// keysWithTS includes list of keys with ts. This is for sorting keys
-// in order to provide least recently added sorting for size-based eviction
-type keysWithTS []struct {
-	key string
-	ts  time.Time
-}
-
-// purge records > maxKeys. Has to be called with lock!
-// call with maxKeys 0 will only clear expired entries.
-// returns evicted items, the caller is expected to notify about them after releasing the lock.
-func (c *LoadingCache) purge(maxKeys int64) (evicted []evictedItem) {
-	kts := keysWithTS{}
-
-	for key, value := range c.data {
-		// ttl eviction
-		if c.now().After(value.expiresAt) {
-			delete(c.data, key)
-			evicted = append(evicted, evictedItem{key: key, value: value.data})
-			continue // gone already, taking it as a size eviction candidate would waste an eviction
-		}
-
-		// prepare list of keysWithTS for size eviction
-		if maxKeys > 0 && int64(len(c.data)) > maxKeys {
-			kts = append(kts, struct {
-				key string
-				ts  time.Time
-			}{key, value.expiresAt})
-		}
-	}
-
-	// size eviction
-	size := int64(len(c.data))
-	if len(kts) > 0 {
-		sort.Slice(kts, func(i int, j int) bool { return kts[i].ts.Before(kts[j].ts) })
-		for d := 0; int64(d) < size-maxKeys && d < len(kts); d++ {
-			key := kts[d].key
-			value, ok := c.data[key]
-			if !ok {
-				continue
-			}
-			delete(c.data, key)
-			evicted = append(evicted, evictedItem{key: key, value: value.data})
-		}
-	}
-
-	return evicted
-}
-
-// notifyEvicted calls onEvicted for every removed item, has to be called without the lock
-// as the callback is external code and may call back into the cache
-func (c *LoadingCache) notifyEvicted(evicted []evictedItem) {
-	if c.onEvicted == nil {
-		return
-	}
-	for _, e := range evicted {
-		c.onEvicted(e.key, e.value)
-	}
-}
-
-type cacheItem struct {
-	expiresAt time.Time
-	data      any
-}
-
-// evictedItem is a removed entry, kept until the lock is released to notify about it
-type evictedItem struct {
-	key   string
-	value any
 }

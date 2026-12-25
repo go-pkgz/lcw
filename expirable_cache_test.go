@@ -520,9 +520,7 @@ func useTestClock(t *testing.T, c *ExpirableCache) *testClock {
 	require.NoError(t, c.Close())
 	clock := &testClock{}
 	clock.now.Store(time.Now().UnixNano())
-	backend, err := cache.NewLoadingCache(cache.TTL(time.Hour), cache.Clock(clock.Now), cache.OnEvicted(c.onBackendEvicted))
-	require.NoError(t, err)
-	c.backend = backend
+	c.backend = cache.NewLoadingCache(cache.TTL(time.Hour), cache.Clock(clock.Now), cache.OnEvicted(c.onBackendEvicted))
 	return clock
 }
 
@@ -532,6 +530,38 @@ func expire(t *testing.T, clock *testClock, c *ExpirableCache, key string) {
 	_, ok := c.Peek(key)
 	require.False(t, ok, "entry of %q did not expire", key)
 	require.Contains(t, c.Keys(), key, "expired entry is still in the backend")
+}
+
+// an OnEvicted handler that called the cache deadlocked on the lock of the backend
+func TestExpirableCache_OnEvictedMayCallCache(t *testing.T) {
+	removals := map[string]func(c *ExpirableCache){
+		"Delete":                    func(c *ExpirableCache) { c.Delete("k") },
+		"event of another instance": func(c *ExpirableCache) { c.onBusEvent("other", "k") },
+	}
+	for name, remove := range removals {
+		t.Run(name, func(t *testing.T) {
+			var c *ExpirableCache
+			var evicted, left []string
+			c, err := NewExpirableCache(OnEvicted(func(key string, _ any) {
+				evicted = append(evicted, key)
+				left = c.Keys()
+				c.Delete(key)
+			}))
+			require.NoError(t, err)
+			for _, k := range []string{"k", "other"} {
+				_, err = c.Get(k, func() (any, error) { return "v", nil })
+				require.NoError(t, err)
+			}
+
+			done := make(chan struct{})
+			go func() { defer close(done); remove(c) }()
+			waitClosed(t, done, "the removal did not return")
+			defer c.Close() // here, as Close would wait for the same lock if the removal hangs
+			assert.Equal(t, []string{"k"}, evicted)
+			assert.Equal(t, []string{"other"}, left)
+			assert.Equal(t, int64(1), c.Stat().Size)
+		})
+	}
 }
 
 // a callback of Invalidate saw the other matched keys still cached and read their stale values

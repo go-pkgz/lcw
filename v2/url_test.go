@@ -138,3 +138,38 @@ func TestUrl_NewFailed(t *testing.T) {
 	_, err = New[string](u)
 	require.EqualError(t, err, "parse uri options mem://lru?max_keys=xyz: max_keys query param xyz: strconv.Atoi: parsing \"xyz\": invalid syntax")
 }
+
+func TestUrl_NewErrorHidesPassword(t *testing.T) {
+	const noDB = `strconv.Atoi: parsing "": invalid syntax`
+	const badKeys = `max_keys query param ten: strconv.Atoi: parsing "ten": invalid syntax`
+	tbl := []struct {
+		name, uri, err string
+	}{
+		{"bad uri", "redis://127.0.0.1:6379?db=1&password=sec\x7fret", "parse cache uri [hidden uri]: invalid uri"},
+		{"bad option", "redis://127.0.0.1:6379?password=secret&db=1&max_keys=ten", "parse uri options [hidden uri]: " + badKeys},
+		{"bad cache option", "redis://127.0.0.1:6379?password=secret&db=1&max_keys=-1",
+			"make redis for [hidden uri]: failed to set cache option: negative max keys"},
+		{"no db", "redis://127.0.0.1:6379?password=secret", "db from [hidden uri]: " + noDB},
+		{"hash in the password", "redis://127.0.0.1:6379?password=sec#ret&db=1", "db from [hidden uri]: " + noDB},
+		{"semicolon before the parameter", "redis://127.0.0.1:6379?db=1;password=secret", "db from [hidden uri]: " + noDB},
+		{"no question mark", "redis://127.0.0.1:6379&password=secret", "parse cache uri [hidden uri]: invalid uri"},
+		{"two question marks", "redis://127.0.0.1:6379?db=1?password=secret", "db from [hidden uri]: invalid uri"},
+		{"two question marks, option", "redis://127.0.0.1:6379?db=1&ttl=1m?password=secret", "parse uri options [hidden uri]: invalid uri"},
+		{"before the host", "redis://user:secret@127.0.0.1:6379", "db from [hidden uri]: " + noDB},
+		{"before the host, slash in it", "redis://user:sec/ret@127.0.0.1:6379?db=1", "parse cache uri [hidden uri]: invalid uri"},
+		{"before the host, digits and a slash in it", "redis://user:12/ret@127.0.0.1:6379", "db from [hidden uri]: " + noDB},
+		{"two uris", "redis://127.0.0.1:6379?db=1,redis://user:secret@127.0.0.1:6380?db=1", "db from [hidden uri]: invalid uri"},
+		{"two uris, ampersand in the password", "redis://127.0.0.1:6379?db=1,redis://user:sec&ret@127.0.0.1:6380?db=1",
+			"db from [hidden uri]: invalid uri"},
+		{"before the scheme", ":secret@redis://127.0.0.1:6379?db=1", "parse cache uri [hidden uri]: invalid uri"},
+		{"mem, no question mark", "mem://lru&password=secret", "unsupported mem cache type in [hidden uri]"},
+		{"no password", "redis://127.0.0.1:6379?max_keys=5&redis_key_prefix=lcw:",
+			"db from redis://127.0.0.1:6379?max_keys=5&redis_key_prefix=lcw:: " + noDB},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := New[string](tt.uri)
+			require.EqualError(t, err, tt.err)
+		})
+	}
+}

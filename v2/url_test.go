@@ -3,6 +3,7 @@ package lcw
 import (
 	"fmt"
 	"net/url"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -162,6 +163,7 @@ func TestUrl_NewErrorHidesPassword(t *testing.T) {
 		{"two uris, ampersand in the password", "redis://127.0.0.1:6379?db=1,redis://user:sec&ret@127.0.0.1:6380?db=1",
 			"db from [hidden uri]: invalid uri"},
 		{"before the scheme", ":secret@redis://127.0.0.1:6379?db=1", "parse cache uri [hidden uri]: invalid uri"},
+		{"upper case in the parameter", "redis://127.0.0.1:6379?Password=secret", "db from [hidden uri]: " + noDB},
 		{"mem, no question mark", "mem://lru&password=secret", "unsupported mem cache type in [hidden uri]"},
 		{"no password", "redis://127.0.0.1:6379?max_keys=5&redis_key_prefix=lcw:",
 			"db from redis://127.0.0.1:6379?max_keys=5&redis_key_prefix=lcw:: " + noDB},
@@ -172,4 +174,13 @@ func TestUrl_NewErrorHidesPassword(t *testing.T) {
 			require.EqualError(t, err, tt.err)
 		})
 	}
+}
+
+func TestUrl_NewErrorClosesRedisClient(t *testing.T) {
+	before := runtime.NumGoroutine()
+	for i := 0; i < 10; i++ {
+		_, err := New[string]("redis://127.0.0.1:6379?db=1&max_keys=-1")
+		require.Error(t, err)
+	}
+	require.Eventually(t, func() bool { return runtime.NumGoroutine() <= before+1 }, 5*time.Second, 10*time.Millisecond)
 }

@@ -35,8 +35,10 @@ func New[V any](uri string) (LoadingCache[V], error) {
 		if e != nil {
 			return nil, e
 		}
-		res, e := NewRedisCache(redis.NewClient(redisOpts), opts...)
+		client := redis.NewClient(redisOpts)
+		res, e := NewRedisCache(client, opts...)
 		if e != nil {
+			_ = client.Close()
 			return nil, uriError("make redis for", uri, e)
 		}
 		return res, nil
@@ -159,5 +161,5 @@ func uriError(action, uri string, err error) error {
 
 // canHavePassword looks for the name of the password parameter and for the end of a password before the host
 func canHavePassword(text string) bool {
-	return strings.Contains(text, "password") || strings.Contains(text, "@")
+	return strings.Contains(strings.ToLower(text), "password") || strings.Contains(text, "@")
 }

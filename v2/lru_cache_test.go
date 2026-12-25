@@ -292,7 +292,7 @@ func ExampleLruCache() {
 	}
 	fmt.Println(val)
 
-	// url not in cache, load data
+	// url is in cache, data is not loaded again
 	val, err = cache.Get(url, func() (val string, err error) {
 		return loadURL(url)
 	})
@@ -326,20 +326,20 @@ func ExampleLruCache() {
 
 // ExampleNewLruCache matches the usage example in README.md, keeping it verified.
 func ExampleNewLruCache() {
-	o := NewOpts[int]()
+	o := NewOpts[string]()
 	cache, err := NewLruCache(o.MaxKeys(500), o.MaxCacheSize(65536), o.MaxValSize(200), o.MaxKeySize(32))
 	if err != nil {
 		panic("failed to create cache")
 	}
 	defer cache.Close()
 
-	val, err := cache.Get("key123", func() (int, error) {
-		return 123, nil // load the value from the actual source here
+	val, err := cache.Get("key123", func() (string, error) {
+		return "value123", nil // load the value from the actual source here
 	})
 	if err != nil {
 		panic("failed to get data")
 	}
 
 	fmt.Println(val) // cached value
-	// Output: 123
+	// Output: value123
 }

@@ -10,7 +10,7 @@ import (
 	lru "github.com/hashicorp/golang-lru"
 )
 
-// LruCache wraps lru.LruCache with loading cache Get and size limits
+// LruCache wraps lru.Cache with loading cache Get and size limits
 type LruCache struct {
 	options
 	CacheStat // not updated, Stat reports the statistics
@@ -54,7 +54,7 @@ func (c *LruCache) init() error {
 	}
 
 	var err error
-	// OnEvicted called automatically for expired and manually deleted
+	// OnEvicted called automatically for evicted and manually deleted
 	maxKeys := c.maxKeys
 	if maxKeys <= 0 { // 0 means unlimited, lru backend requires a positive size
 		maxKeys = math.MaxInt

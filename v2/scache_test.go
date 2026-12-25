@@ -41,7 +41,6 @@ func TestScache_Get(t *testing.T) {
 	assert.Equal(t, int32(1), coldCalls.Load())
 
 	lc.Flush(Flusher("site"))
-	time.Sleep(100 * time.Millisecond) // let postFn to do its thing
 
 	_, err = lc.Get(NewKey("site").ID("key"), func() ([]byte, error) {
 		return nil, fmt.Errorf("err")
@@ -445,7 +444,7 @@ func TestScache_Parallel(t *testing.T) {
 	assert.Equal(t, int32(0), coldCalls.Load())
 }
 
-// LruCache illustrates the use of LRU loading cache
+// ExampleScache illustrates the use of Scache on top of LruCache
 func ExampleScache() {
 	// set up test server for single response
 	var hitCount int
@@ -491,7 +490,7 @@ func ExampleScache() {
 	}
 	fmt.Println(string(val))
 
-	// url not in cache, load data
+	// url is in cache, data is not loaded again
 	key = NewKey().ID(url).Scopes("test")
 	val, err = cache.Get(key, func() (val []byte, err error) {
 		return loadURL(url)

@@ -287,7 +287,7 @@ func ExampleLruCache() {
 	}
 	fmt.Println(val.(string))
 
-	// url not in cache, load data
+	// url is in cache, data is not loaded again
 	val, err = cache.Get(url, func() (val any, err error) {
 		return loadURL(url)
 	})

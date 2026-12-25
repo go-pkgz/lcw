@@ -85,7 +85,7 @@ func TestExpirableCache_MaxKeys(t *testing.T) {
 	assert.Equal(t, "result-X", res)
 	assert.Equal(t, 5, lc.keys())
 
-	// put to cache and make sure it cached
+	// the cache is full, make sure the value is not cached
 	res, err = lc.Get("key-Z", func() (string, error) {
 		return "result-Z", nil
 	})

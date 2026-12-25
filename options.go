@@ -56,7 +56,7 @@ func MaxKeySize(maximum int) Option {
 }
 
 // MaxKeys functional option defines how many keys to keep.
-// By default it is 0, which means unlimited.
+// By default it is 1000 for LruCache and ExpirableCache, and unlimited for RedisCache. 0 means unlimited.
 func MaxKeys(maximum int) Option {
 	return func(o *options) error {
 		if maximum < 0 {

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newTestRedis returns a redis.Cmdable.
+// newTestRedisServer starts a miniredis server.
 func newTestRedisServer() *miniredis.Miniredis {
 	mr, err := miniredis.Run()
 	if err != nil {
@@ -106,7 +106,7 @@ func TestRedisCache(t *testing.T) {
 	assert.Equal(t, "result-X", res.(string))
 	assert.Equal(t, int64(5), rc.backend.DBSize(context.Background()).Val())
 
-	// put to cache and make sure it cached
+	// the cache is full, make sure the value is not cached
 	res, err = rc.Get("key-Z", func() (any, error) {
 		return "result-Z", nil
 	})

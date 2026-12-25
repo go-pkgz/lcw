@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -19,13 +20,13 @@ import (
 func New[V any](uri string) (LoadingCache[V], error) {
 	u, err := url.Parse(uri)
 	if err != nil {
-		return nil, fmt.Errorf("parse cache uri %s: %w", uri, err)
+		return nil, uriError("parse cache uri", uri, err)
 	}
 
 	query := u.Query()
 	opts, err := optionsFromQuery[V](query)
 	if err != nil {
-		return nil, fmt.Errorf("parse uri options %s: %w", uri, err)
+		return nil, uriError("parse uri options", uri, err)
 	}
 
 	switch u.Scheme {
@@ -36,7 +37,7 @@ func New[V any](uri string) (LoadingCache[V], error) {
 		}
 		res, e := NewRedisCache(redis.NewClient(redisOpts), opts...)
 		if e != nil {
-			return nil, fmt.Errorf("make redis for %s: %w", uri, e)
+			return nil, uriError("make redis for", uri, e)
 		}
 		return res, nil
 	case "mem":
@@ -46,6 +47,9 @@ func New[V any](uri string) (LoadingCache[V], error) {
 		case "expirable":
 			return NewExpirableCache[V](opts...)
 		default:
+			if canHavePassword(uri) {
+				return nil, errors.New("unsupported mem cache type in [hidden uri]")
+			}
 			return nil, fmt.Errorf("unsupported mem cache type %s", u.Hostname())
 		}
 	case "nop":
@@ -115,7 +119,7 @@ func redisOptionsFromURL(u *url.URL) (*redis.Options, error) {
 
 	db, err := strconv.Atoi(query.Get("db"))
 	if err != nil {
-		return nil, fmt.Errorf("db from %s: %w", u, err)
+		return nil, uriError("db from", u.String(), err)
 	}
 
 	res := &redis.Options{
@@ -138,4 +142,22 @@ func redisOptionsFromURL(u *url.URL) (*redis.Options, error) {
 	}
 
 	return res, nil
+}
+
+// uriError says what failed for which uri. If the uri can have the redis password in it, it is not in the text,
+// and neither is an error that can quote a part of it.
+func uriError(action, uri string, err error) error {
+	if !canHavePassword(uri) {
+		return fmt.Errorf("%s %s: %w", action, uri, err)
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) || canHavePassword(err.Error()) || strings.Contains(err.Error(), "://") {
+		return fmt.Errorf("%s [hidden uri]: invalid uri", action)
+	}
+	return fmt.Errorf("%s [hidden uri]: %w", action, err)
+}
+
+// canHavePassword looks for the name of the password parameter and for the end of a password before the host
+func canHavePassword(text string) bool {
+	return strings.Contains(text, "password") || strings.Contains(text, "@")
 }

@@ -21,6 +21,15 @@ type Workers[V any] struct {
 	redisKeyPrefix string
 }
 
+// fits checks the key and the value against MaxKeySize and MaxValSize
+func (o *Workers[V]) fits(key string, data V) bool {
+	if o.maxKeySize > 0 && len(key) > o.maxKeySize {
+		return false
+	}
+	size, ok := sizeOf(data)
+	return !ok || o.maxValueSize <= 0 || size <= o.maxValueSize
+}
+
 // Option func type
 type Option[V any] func(o *Workers[V]) error
 

@@ -257,13 +257,5 @@ func (c *ExpirableCache) allowed(key string, data any) bool {
 	if c.maxKeys > 0 && c.backend.ItemCount() >= c.maxKeys {
 		return false
 	}
-	if c.maxKeySize > 0 && len(key) > c.maxKeySize {
-		return false
-	}
-	if size, ok := sizeOf(data); ok {
-		if c.maxValueSize > 0 && size > c.maxValueSize {
-			return false
-		}
-	}
-	return true
+	return c.fits(key, data)
 }

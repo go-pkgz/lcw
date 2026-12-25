@@ -18,6 +18,15 @@ type options struct {
 	redisKeyPrefix string
 }
 
+// fits checks the key and the value against MaxKeySize and MaxValSize
+func (o *options) fits(key string, data any) bool {
+	if o.maxKeySize > 0 && len(key) > o.maxKeySize {
+		return false
+	}
+	size, ok := sizeOf(data)
+	return !ok || o.maxValueSize <= 0 || size <= o.maxValueSize
+}
+
 // Option func type
 type Option func(o *options) error
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	mrserver "github.com/alicebob/miniredis/v2/server"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -147,6 +148,41 @@ func TestRedisCacheErrors(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, "error-result-Z", res)
 	assert.Equal(t, int64(1), rc.Stat().Errors)
+
+	server.Close()
+	res, err = rc.Get("error-key-Z2", func() (string, error) {
+		t.Error("nothing should be loaded when redis can't be read")
+		return "error-result-Z2", nil
+	})
+	require.Error(t, err)
+	assert.Empty(t, res)
+	assert.Equal(t, int64(2), rc.Stat().Errors)
+	assert.Equal(t, int64(0), rc.Stat().Misses)
+}
+
+// a redis error in the second read, made inside the load, is returned too
+func TestRedisCache_ErrorInsideLoad(t *testing.T) {
+	srv := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: srv.Addr()})
+	defer client.Close()
+	rc, err := NewRedisCache[string](client)
+	require.NoError(t, err)
+	var reads atomic.Int32
+	srv.Server().SetPreHook(func(c *mrserver.Peer, cmd string, _ ...string) bool {
+		if cmd != "GET" || reads.Add(1) == 1 {
+			return false
+		}
+		c.WriteError("ERR broken")
+		return true
+	})
+
+	res, err := rc.Get("key", func() (string, error) {
+		t.Error("nothing should be loaded when redis can't be read")
+		return "value", nil
+	})
+	require.EqualError(t, err, "ERR broken")
+	assert.Empty(t, res)
+	assert.Equal(t, CacheStat{Errors: 1}, rc.Stat())
 }
 
 // should not work with non-string types

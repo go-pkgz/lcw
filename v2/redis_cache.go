@@ -79,31 +79,20 @@ func (c *RedisCache[V]) scanKeys() []string {
 
 // Get gets value by key or load with fn if not found in cache
 func (c *RedisCache[V]) Get(key string, fn func() (V, error)) (data V, err error) {
-	v, getErr := c.backend.Get(context.Background(), c.fullKey(key)).Result()
-	switch {
-	// RedisClient returns nil when find a key in DB
-	case getErr == nil:
-		c.hits.Add(1)
-		return c.toV(v), nil
-	// RedisClient returns redis.Nil when doesn't find a key in DB, load it below
-	case errors.Is(getErr, redis.Nil):
-		// RedisClient returns !nil when something goes wrong while get data
-	default:
-		c.errors.Add(1)
-		return c.toV(v), getErr
+	val, found, err := c.lookup(key)
+	if found || err != nil {
+		return c.toV(val), err
 	}
 
 	// concurrent callers for the same key wait for the first load instead of loading on their own
 	return c.loads.do(key, func() (V, error) {
-		cached, cachedErr := c.backend.Get(context.Background(), c.fullKey(key)).Result()
-		switch {
-		case cachedErr == nil:
-			c.hits.Add(1) // filled by the load we were waiting for
-			return c.toV(cached), nil
-		case !errors.Is(cachedErr, redis.Nil): // a broken backend is not a miss, same as above
-			c.errors.Add(1)
-			var empty V // cached holds no value here, no point running StrToV over it
-			return empty, cachedErr
+		val, found, err := c.lookup(key)
+		if err != nil {
+			var empty V // val holds no value here, no point running StrToV over it
+			return empty, err
+		}
+		if found { // filled by the load we were waiting for
+			return c.toV(val), nil
 		}
 
 		data, err := fn()
@@ -124,6 +113,21 @@ func (c *RedisCache[V]) Get(key string, fn func() (V, error)) (data V, err error
 
 		return data, nil
 	})
+}
+
+// lookup reads the key from redis and counts a hit or an error; a miss is counted by the load that follows it
+func (c *RedisCache[V]) lookup(key string) (val string, found bool, err error) {
+	val, err = c.backend.Get(context.Background(), c.fullKey(key)).Result()
+	switch {
+	case err == nil:
+		c.hits.Add(1)
+		return val, true, nil
+	case errors.Is(err, redis.Nil): // no such key
+		return "", false, nil
+	default: // a broken backend is not a miss
+		c.errors.Add(1)
+		return val, false, err
+	}
 }
 
 // toRedis returns the value to hand to the redis client. go-redis writes a string or an
@@ -226,15 +230,7 @@ func (c *RedisCache[V]) allowed(key string, data V) bool {
 	if c.maxKeys > 0 && c.keys() >= c.maxKeys {
 		return false
 	}
-	if c.maxKeySize > 0 && len(key) > c.maxKeySize {
-		return false
-	}
-	if size, ok := sizeOf(data); ok {
-		if c.maxValueSize > 0 && size > c.maxValueSize {
-			return false
-		}
-	}
-	return true
+	return c.fits(key, data)
 }
 
 // escapeGlob escapes redis glob-style pattern metacharacters, so a key prefix

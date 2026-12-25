@@ -90,26 +90,30 @@ func (c *LruCache) Get(key string, fn func() (any, error)) (data any, err error)
 			c.errors.Add(1)
 			return data, err
 		}
-
 		c.misses.Add(1)
 
-		if !c.allowed(key, data) {
-			return data, nil
-		}
-
-		c.backend.Add(key, data)
-
-		if size, ok := sizeOf(data); ok {
-			c.currentSize.Add(int64(size))
-			for c.maxCacheSize > 0 && c.currentSize.Load() > c.maxCacheSize {
-				if _, _, ok := c.backend.RemoveOldest(); !ok { // nothing left to evict
-					break
-				}
-			}
-		}
-
+		c.store(key, data)
 		return data, nil
 	})
+}
+
+// store adds data to the backend if the limits allow it, and removes the oldest entries while the cache is over MaxCacheSize
+func (c *LruCache) store(key string, data any) {
+	if !c.fits(key, data) {
+		return
+	}
+	c.backend.Add(key, data)
+
+	size, ok := sizeOf(data)
+	if !ok {
+		return
+	}
+	c.currentSize.Add(int64(size))
+	for c.maxCacheSize > 0 && c.currentSize.Load() > c.maxCacheSize {
+		if _, _, ok := c.backend.RemoveOldest(); !ok { // nothing left to evict
+			break
+		}
+	}
 }
 
 // Peek returns the key value (or undefined if not found) without updating the "recently used"-ness of the key.
@@ -185,16 +189,4 @@ func (c *LruCache) size() int64 {
 
 func (c *LruCache) keys() int {
 	return c.backend.Len()
-}
-
-func (c *LruCache) allowed(key string, data any) bool {
-	if c.maxKeySize > 0 && len(key) > c.maxKeySize {
-		return false
-	}
-	if size, ok := sizeOf(data); ok {
-		if c.maxValueSize > 0 && size > c.maxValueSize {
-			return false
-		}
-	}
-	return true
 }

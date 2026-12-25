@@ -59,30 +59,16 @@ func (c *RedisCache) scanKeys() []string {
 
 // Get gets value by key or load with fn if not found in cache
 func (c *RedisCache) Get(key string, fn func() (any, error)) (data any, err error) {
-	v, getErr := c.backend.Get(context.Background(), c.fullKey(key)).Result()
-	switch {
-	// RedisClient returns nil when find a key in DB
-	case getErr == nil:
-		c.hits.Add(1)
-		return v, nil
-		// RedisClient returns redis.Nil when doesn't find a key in DB, load it below
-	case errors.Is(getErr, redis.Nil):
-		// RedisClient returns !nil when something goes wrong while get data
-	default:
-		c.errors.Add(1)
-		return v, getErr
+	val, found, err := c.lookup(key)
+	if found || err != nil {
+		return val, err
 	}
 
 	// concurrent callers for the same key wait for the first load instead of loading on their own
 	return c.loads.do(key, func() (any, error) {
-		cached, cachedErr := c.backend.Get(context.Background(), c.fullKey(key)).Result()
-		switch {
-		case cachedErr == nil:
-			c.hits.Add(1) // filled by the load we were waiting for
-			return cached, nil
-		case !errors.Is(cachedErr, redis.Nil): // a broken backend is not a miss, same as above
-			c.errors.Add(1)
-			return cached, cachedErr
+		val, found, err := c.lookup(key)
+		if found || err != nil { // found when filled by the load we were waiting for
+			return val, err
 		}
 
 		data, err := fn()
@@ -103,6 +89,21 @@ func (c *RedisCache) Get(key string, fn func() (any, error)) (data any, err erro
 
 		return data, nil
 	})
+}
+
+// lookup reads the key from redis and counts a hit or an error; a miss is counted by the load that follows it
+func (c *RedisCache) lookup(key string) (val string, found bool, err error) {
+	val, err = c.backend.Get(context.Background(), c.fullKey(key)).Result()
+	switch {
+	case err == nil:
+		c.hits.Add(1)
+		return val, true, nil
+	case errors.Is(err, redis.Nil): // no such key
+		return "", false, nil
+	default: // a broken backend is not a miss
+		c.errors.Add(1)
+		return val, false, err
+	}
 }
 
 // Invalidate removes keys with passed predicate fn, i.e. fn(key) should be true to get evicted
@@ -184,15 +185,7 @@ func (c *RedisCache) allowed(key string, data any) bool {
 	if c.maxKeys > 0 && c.keys() >= c.maxKeys {
 		return false
 	}
-	if c.maxKeySize > 0 && len(key) > c.maxKeySize {
-		return false
-	}
-	if size, ok := sizeOf(data); ok {
-		if c.maxValueSize > 0 && size > c.maxValueSize {
-			return false
-		}
-	}
-	return true
+	return c.fits(key, data)
 }
 
 // escapeGlob escapes redis glob-style pattern metacharacters, so a key prefix

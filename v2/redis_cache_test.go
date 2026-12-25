@@ -160,7 +160,6 @@ func TestRedisCacheErrors(t *testing.T) {
 	assert.Equal(t, int64(0), rc.Stat().Misses)
 }
 
-// a redis error in the second read, made inside the load, is returned too
 func TestRedisCache_ErrorInsideLoad(t *testing.T) {
 	srv := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: srv.Addr()})

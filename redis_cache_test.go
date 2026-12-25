@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -318,4 +320,66 @@ func TestRedisCache_NoPrefixOwnsDatabase(t *testing.T) {
 	assert.Equal(t, 2, rc.Stat().Keys, "foreign key counted")
 	rc.Purge()
 	assert.Equal(t, redis.Nil, client.Get(ctx, "foreign-key").Err(), "purge flushes the db")
+}
+
+func TestRedisCache_SeveralNodes(t *testing.T) {
+	clients := map[string]func(addr1, addr2 string) redis.UniversalClient{
+		"cluster": func(addr1, addr2 string) redis.UniversalClient {
+			return redis.NewClusterClient(&redis.ClusterOptions{ClusterSlots: func(context.Context) ([]redis.ClusterSlot, error) {
+				return []redis.ClusterSlot{
+					{Start: 0, End: 8191, Nodes: []redis.ClusterNode{{Addr: addr1}}},
+					{Start: 8192, End: 16383, Nodes: []redis.ClusterNode{{Addr: addr2}}},
+				}, nil
+			}})
+		},
+		"ring": func(addr1, addr2 string) redis.UniversalClient {
+			return redis.NewRing(&redis.RingOptions{Addrs: map[string]string{"node1": addr1, "node2": addr2}})
+		},
+	}
+	for name, makeClient := range clients {
+		for _, prefix := range []string{"", "lcw:"} {
+			makeClient, prefix := makeClient, prefix
+			t.Run(name+" "+prefix, func(t *testing.T) {
+				node1, node2 := newTestRedisServer(), newTestRedisServer()
+				defer node1.Close()
+				defer node2.Close()
+				var failed sync.Map // the first KEYS and FLUSHDB on every node fail
+				for _, node := range []*miniredis.Miniredis{node1, node2} {
+					addr := node.Addr()
+					node.Server().SetPreHook(func(c *mrserver.Peer, cmd string, _ ...string) bool {
+						if cmd != "KEYS" && cmd != "FLUSHDB" {
+							return false
+						}
+						if _, found := failed.LoadOrStore(addr+cmd, true); found {
+							return false
+						}
+						c.WriteError("LOADING Redis is loading the dataset in memory")
+						return true
+					})
+				}
+				rc, err := NewRedisCache(makeClient(node1.Addr(), node2.Addr()), RedisKeyPrefix(prefix))
+				require.NoError(t, err)
+				defer rc.Close()
+
+				for i := 0; i < 20; i++ {
+					_, err = rc.Get(fmt.Sprintf("key-%d", i), func() (any, error) { return "value", nil })
+					require.NoError(t, err)
+				}
+				require.NotEmpty(t, node1.Keys())
+				require.NotEmpty(t, node2.Keys())
+				assert.Len(t, rc.Keys(), 20)
+				assert.Equal(t, 20, rc.Stat().Keys)
+
+				rc.Invalidate(func(key string) bool { return strings.HasPrefix(key, "key-1") })
+				assert.Len(t, rc.Keys(), 9, "without key-1 and key-10 to key-19")
+
+				rc.Purge()
+				assert.Empty(t, append(node1.Keys(), node2.Keys()...))
+
+				require.NoError(t, node1.Set(prefix+"copy", "value"))
+				require.NoError(t, node2.Set(prefix+"copy", "value"))
+				assert.Equal(t, []string{"copy"}, rc.Keys())
+			})
+		}
+	}
 }

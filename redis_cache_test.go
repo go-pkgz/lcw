@@ -343,7 +343,7 @@ func TestRedisCache_SeveralNodes(t *testing.T) {
 				node1, node2 := newTestRedisServer(), newTestRedisServer()
 				defer node1.Close()
 				defer node2.Close()
-				var failed sync.Map // the first KEYS, DEL and FLUSHDB on every node fail
+				var failed sync.Map
 				for _, node := range []*miniredis.Miniredis{node1, node2} {
 					addr := node.Addr()
 					node.Server().SetPreHook(func(c *mrserver.Peer, cmd string, _ ...string) bool {
@@ -379,7 +379,7 @@ func TestRedisCache_SeveralNodes(t *testing.T) {
 				require.NoError(t, node1.Set(prefix+"copy", "value"))
 				require.NoError(t, node2.Set(prefix+"copy", "value"))
 				assert.Equal(t, []string{"copy"}, rc.Keys())
-				if name != "ring" { // a cluster doesn't have the same key on two masters
+				if name != "ring" {
 					return
 				}
 
@@ -413,7 +413,7 @@ func TestRedisCache_NodeAttempts(t *testing.T) {
 	tests := []struct {
 		name     string
 		client   func(addr string, retries int) redis.UniversalClient
-		retries  int // 0 is the default of the client, -1 turns them off
+		retries  int
 		attempts int32
 	}{
 		{name: "cluster", client: cluster, attempts: 3},
@@ -453,4 +453,51 @@ func TestRedisCache_NodeAttempts(t *testing.T) {
 			assert.Equal(t, tt.attempts, calls.Load())
 		})
 	}
+}
+
+func TestRedisCache_RingDeleteWaitsBetweenAttempts(t *testing.T) {
+	node := newTestRedisServer()
+	defer node.Close()
+	var firstDel atomic.Int64
+	node.Server().SetPreHook(func(c *mrserver.Peer, cmd string, _ ...string) bool {
+		if cmd != "DEL" {
+			return false
+		}
+		firstDel.CompareAndSwap(0, time.Now().UnixNano())
+		if time.Since(time.Unix(0, firstDel.Load())) > 50*time.Millisecond {
+			return false
+		}
+		c.WriteError("LOADING Redis is loading the dataset in memory")
+		return true
+	})
+	ring := redis.NewRing(&redis.RingOptions{Addrs: map[string]string{"node": node.Addr()}, MinRetryBackoff: 20 * time.Millisecond})
+	rc, err := NewRedisCache(ring)
+	require.NoError(t, err)
+	defer rc.Close()
+
+	_, err = rc.Get("key", func() (any, error) { return "value", nil })
+	require.NoError(t, err)
+	rc.Delete("key")
+	assert.Empty(t, node.Keys())
+}
+
+func TestRedisCache_RingDeleteWithoutRetries(t *testing.T) {
+	node := newTestRedisServer()
+	defer node.Close()
+	var calls atomic.Int32
+	node.Server().SetPreHook(func(c *mrserver.Peer, cmd string, _ ...string) bool {
+		if cmd != "DEL" {
+			return false
+		}
+		calls.Add(1)
+		c.WriteError("LOADING Redis is loading the dataset in memory")
+		return true
+	})
+	ring := redis.NewRing(&redis.RingOptions{Addrs: map[string]string{"node": node.Addr()}, MaxRetries: -1})
+	rc, err := NewRedisCache(ring)
+	require.NoError(t, err)
+	defer rc.Close()
+
+	rc.Delete("key")
+	assert.Equal(t, int32(1), calls.Load())
 }

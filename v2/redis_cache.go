@@ -126,11 +126,19 @@ func (c *RedisCache[V]) scanKeys(attempts int) (res []string) {
 
 // del removes a physical key, on a ring from every live shard: a shard that was down can have an old copy
 func (c *RedisCache[V]) del(key string) {
-	if _, ok := c.backend.(*redis.Ring); ok {
-		c.eachNode(nodeAttempts, func(ctx context.Context, node redis.Cmdable) error { return node.Del(ctx, key).Err() })
+	ring, ok := c.backend.(*redis.Ring)
+	if !ok {
+		c.backend.Del(context.Background(), key)
 		return
 	}
-	c.backend.Del(context.Background(), key)
+	owner, _ := ring.GetShardClientForKey(key)
+	c.eachNode(nodeAttempts, func(ctx context.Context, node redis.Cmdable) error {
+		if node == owner {
+			ring.Del(ctx, key) // sent to the owner with the ring's own attempts and pauses between them
+			return nil
+		}
+		return node.Del(ctx, key).Err()
+	})
 }
 
 // Get gets value by key or load with fn if not found in cache

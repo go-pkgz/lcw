@@ -68,7 +68,7 @@ func (m *RedisPubSub) Publish(fromID, key string) error {
 	return m.client.Publish(context.Background(), m.channel, fromID+"$"+key).Err()
 }
 
-// Close cleans up running goroutines and closes Redis clients
+// Close cleans up running goroutines and closes Redis clients. Should not be called more than once.
 func (m *RedisPubSub) Close() error {
 	close(m.done)
 	var errs []error

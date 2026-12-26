@@ -3,6 +3,7 @@ package lcw
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -113,7 +114,7 @@ func redisOptionsFromURL(u *url.URL) (*redis.Options, error) {
 	}
 
 	res := &redis.Options{
-		Addr:     u.Hostname() + ":" + u.Port(),
+		Addr:     net.JoinHostPort(u.Hostname(), u.Port()),
 		DB:       db,
 		Password: query.Get("password"),
 		Network:  query.Get("network"),

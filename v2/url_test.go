@@ -60,6 +60,8 @@ func TestUrl_redisOptionsFromURL(t *testing.T) {
 	}{
 		{"redis://127.0.0.1:12345?db=xa19", true, redis.Options{}},
 		{"redis://127.0.0.1:12345?foo=bar&max_keys=abcd&db=19", false, redis.Options{Addr: "127.0.0.1:12345", DB: 19}},
+		{"redis://[::1]:12345?db=19", false, redis.Options{Addr: "[::1]:12345", DB: 19}},
+		{"redis://localhost?db=19", false, redis.Options{Addr: "localhost:", DB: 19}},
 		{
 			"redis://127.0.0.1:12345?db=19&password=xyz&network=tcp4&dial_timeout=1s&read_timeout=2s&write_timeout=3m",
 			false, redis.Options{Addr: "127.0.0.1:12345", DB: 19, Password: "xyz", Network: "tcp4",

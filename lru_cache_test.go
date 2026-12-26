@@ -245,7 +245,7 @@ func TestLruCache_MaxKeysWithRedis(t *testing.T) {
 	assert.NoError(t, redisPubSub2.Close())
 }
 
-// LruCache illustrates the use of LRU loading cache
+// ExampleLruCache illustrates the use of LRU loading cache
 func ExampleLruCache() {
 	// set up test server for single response
 	var hitCount int

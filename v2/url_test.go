@@ -42,6 +42,14 @@ func TestUrl_optionsFromQuery(t *testing.T) {
 			assert.Equal(t, tt.num, len(r))
 		})
 	}
+	t.Run("integer errors in option order", func(t *testing.T) {
+		q, err := url.ParseQuery("max_keys=x&max_key_size=y&max_val_size=z")
+		require.NoError(t, err)
+		_, err = optionsFromQuery[string](q)
+		require.EqualError(t, err, `max_val_size query param z: strconv.Atoi: parsing "z": invalid syntax
+max_key_size query param y: strconv.Atoi: parsing "y": invalid syntax
+max_keys query param x: strconv.Atoi: parsing "x": invalid syntax`)
+	})
 }
 
 func TestUrl_redisOptionsFromURL(t *testing.T) {
@@ -76,12 +84,15 @@ func TestUrl_redisOptionsFromURL(t *testing.T) {
 }
 
 func TestUrl_NewLru(t *testing.T) {
-	u := "mem://lru?max_keys=10"
+	u := "mem://lru?max_keys=10&max_key_size=20&max_val_size=1024&max_cache_size=4294967296"
 	res, err := New[string](u)
 	require.NoError(t, err)
 	r, ok := res.(*LruCache[string])
 	require.True(t, ok)
 	assert.Equal(t, 10, r.maxKeys)
+	assert.Equal(t, 20, r.maxKeySize)
+	assert.Equal(t, 1024, r.maxValueSize)
+	assert.Equal(t, int64(4294967296), r.maxCacheSize)
 }
 
 func TestUrl_NewExpirable(t *testing.T) {

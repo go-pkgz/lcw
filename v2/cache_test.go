@@ -58,6 +58,31 @@ func TestStat_String(t *testing.T) {
 	assert.Equal(t, "{hits:60, misses:10, ratio:0.86, keys:100, size:12345, errors:5}", s.String())
 }
 
+func TestCache_BadOptions(t *testing.T) {
+	o := NewOpts[string]()
+	tbl := []struct {
+		opts []Option[string]
+		want string
+	}{
+		{[]Option[string]{o.MaxCacheSize(-1)}, "negative max cache size"},
+		{[]Option[string]{o.MaxKeySize(-1)}, "negative max key size"},
+		{[]Option[string]{o.MaxKeys(-1)}, "negative max keys"},
+		{[]Option[string]{o.MaxValSize(-1)}, "negative max value size"},
+		{[]Option[string]{o.TTL(-1)}, "negative ttl"},
+		{[]Option[string]{o.MaxKeys(1), o.MaxValSize(-1), o.TTL(-1)}, "negative max value size"},
+	}
+
+	for _, tt := range tbl {
+		check := func(c LoadingCache[string], err error) {
+			t.Helper()
+			assert.EqualError(t, err, "failed to set cache option: "+tt.want, "%T", c)
+		}
+		check(NewLruCache(tt.opts...))
+		check(NewExpirableCache(tt.opts...))
+		check(NewRedisCache(nil, tt.opts...))
+	}
+}
+
 func TestCache_Get(t *testing.T) {
 	caches, teardown := cachesTestList[string](t)
 	defer teardown()

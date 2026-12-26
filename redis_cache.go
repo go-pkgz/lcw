@@ -3,7 +3,6 @@ package lcw
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -35,10 +34,8 @@ func NewRedisCache(backend redis.UniversalClient, opts ...Option) (*RedisCache, 
 			ttl: 5 * time.Minute,
 		},
 	}
-	for _, opt := range opts {
-		if err := opt(&res.options); err != nil {
-			return nil, fmt.Errorf("failed to set cache option: %w", err)
-		}
+	if err := res.applyOptions(opts); err != nil {
+		return nil, err
 	}
 
 	if res.maxValueSize <= 0 || res.maxValueSize > RedisValueSizeLimit {
@@ -89,9 +86,10 @@ func (c *RedisCache) eachNode(attempts int, fn func(ctx context.Context, node re
 
 // scanKeys returns all physical keys belonging to this cache
 func (c *RedisCache) scanKeys(attempts int) (res []string) {
+	pattern := escapeGlob(c.redisKeyPrefix) + "*"
 	var lock sync.Mutex
 	c.eachNode(attempts, func(ctx context.Context, node redis.Cmdable) error {
-		keys, err := node.Keys(ctx, escapeGlob(c.redisKeyPrefix)+"*").Result()
+		keys, err := node.Keys(ctx, pattern).Result()
 		if err != nil {
 			return err
 		}

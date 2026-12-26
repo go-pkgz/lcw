@@ -72,24 +72,6 @@ func TestLruCache_MaxKeys(t *testing.T) {
 	assert.Equal(t, 5, lc.backend.Len())
 }
 
-func TestLruCache_BadOptions(t *testing.T) {
-	o := NewOpts[string]()
-	_, err := NewLruCache(o.MaxCacheSize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max cache size")
-
-	_, err = NewLruCache(o.MaxKeySize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max key size")
-
-	_, err = NewLruCache(o.MaxKeys(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max keys")
-
-	_, err = NewLruCache(o.MaxValSize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max value size")
-
-	_, err = NewLruCache(o.TTL(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative ttl")
-}
-
 // a value loaded while Purge ran its callbacks lost its size to a reset of the counter after them
 func TestLruCache_PurgeKeepsSizeOfLoadDuringCallbacks(t *testing.T) {
 	var c *LruCache[string]

@@ -32,10 +32,8 @@ func NewLruCache(opts ...Option) (*LruCache, error) {
 		},
 		id: uuid.New().String(),
 	}
-	for _, opt := range opts {
-		if err := opt(&res.options); err != nil {
-			return nil, fmt.Errorf("failed to set cache option: %w", err)
-		}
+	if err := res.applyOptions(opts); err != nil {
+		return nil, err
 	}
 
 	err := res.init()

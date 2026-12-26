@@ -43,10 +43,8 @@ func NewExpirableCache[V any](opts ...Option[V]) (*ExpirableCache[V], error) {
 		id: uuid.New().String(),
 	}
 
-	for _, opt := range opts {
-		if err := opt(&res.Workers); err != nil {
-			return nil, fmt.Errorf("failed to set cache option: %w", err)
-		}
+	if err := res.applyOptions(opts); err != nil {
+		return nil, err
 	}
 
 	res.backend = expirable.NewLRU[string, V](res.maxKeys, func(key string, value V) {

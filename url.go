@@ -63,32 +63,21 @@ func New(uri string) (LoadingCache, error) {
 func optionsFromQuery(q url.Values) (opts []Option, err error) {
 	var errs []error
 
-	if v := q.Get("max_val_size"); v != "" {
-		vv, e := strconv.Atoi(v)
-		if e != nil {
-			errs = append(errs, fmt.Errorf("max_val_size query param %s: %w", v, e))
-		} else {
-			opts = append(opts, MaxValSize(vv))
+	intOption := func(name string, makeOpt func(int) Option) {
+		raw := q.Get(name)
+		if raw == "" {
+			return
 		}
-	}
-
-	if v := q.Get("max_key_size"); v != "" {
-		vv, e := strconv.Atoi(v)
+		n, e := strconv.Atoi(raw)
 		if e != nil {
-			errs = append(errs, fmt.Errorf("max_key_size query param %s: %w", v, e))
-		} else {
-			opts = append(opts, MaxKeySize(vv))
+			errs = append(errs, fmt.Errorf("%s query param %s: %w", name, raw, e))
+			return
 		}
+		opts = append(opts, makeOpt(n))
 	}
-
-	if v := q.Get("max_keys"); v != "" {
-		vv, e := strconv.Atoi(v)
-		if e != nil {
-			errs = append(errs, fmt.Errorf("max_keys query param %s: %w", v, e))
-		} else {
-			opts = append(opts, MaxKeys(vv))
-		}
-	}
+	intOption("max_val_size", MaxValSize)
+	intOption("max_key_size", MaxKeySize)
+	intOption("max_keys", MaxKeys)
 
 	if v := q.Get("max_cache_size"); v != "" {
 		vv, e := strconv.ParseInt(v, 10, 64)

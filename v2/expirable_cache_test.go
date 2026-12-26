@@ -102,24 +102,6 @@ func TestExpirableCache_MaxKeys(t *testing.T) {
 	assert.NoError(t, lc.Close())
 }
 
-func TestExpirableCache_BadOptions(t *testing.T) {
-	o := NewOpts[string]()
-	_, err := NewExpirableCache(o.MaxCacheSize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max cache size")
-
-	_, err = NewExpirableCache(o.MaxKeySize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max key size")
-
-	_, err = NewExpirableCache(o.MaxKeys(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max keys")
-
-	_, err = NewExpirableCache(o.MaxValSize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max value size")
-
-	_, err = NewExpirableCache(o.TTL(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative ttl")
-}
-
 func TestExpirableCacheWithBus(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[string]()

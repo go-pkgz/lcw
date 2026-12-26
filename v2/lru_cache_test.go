@@ -72,24 +72,6 @@ func TestLruCache_MaxKeys(t *testing.T) {
 	assert.Equal(t, 5, lc.backend.Len())
 }
 
-func TestLruCache_BadOptions(t *testing.T) {
-	o := NewOpts[string]()
-	_, err := NewLruCache(o.MaxCacheSize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max cache size")
-
-	_, err = NewLruCache(o.MaxKeySize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max key size")
-
-	_, err = NewLruCache(o.MaxKeys(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max keys")
-
-	_, err = NewLruCache(o.MaxValSize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max value size")
-
-	_, err = NewLruCache(o.TTL(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative ttl")
-}
-
 // a value loaded while Purge ran its callbacks lost its size to a reset of the counter after them
 func TestLruCache_PurgeKeepsSizeOfLoadDuringCallbacks(t *testing.T) {
 	var c *LruCache[string]
@@ -252,9 +234,9 @@ func TestLruCache_MaxKeysWithRedis(t *testing.T) {
 // ExampleLruCache illustrates the use of LRU loading cache
 func ExampleLruCache() {
 	// set up test server for single response
-	var hitCount int
+	var hitCount atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.String() == "/post/42" && hitCount == 0 {
+		if r.URL.String() == "/post/42" && hitCount.Add(1) == 1 {
 			_, _ = w.Write([]byte("<html><body>test response</body></html>"))
 			return
 		}

@@ -53,10 +53,9 @@ func (m *RedisPubSub) Subscribe(fn func(fromID, key string)) error {
 				continue
 			}
 
-			// Process the message
 			if msg, ok := msg.(*redis.Message); ok {
-				payload := strings.Split(msg.Payload, "$")
-				fn(payload[0], strings.Join(payload[1:], "$"))
+				fromID, key, _ := strings.Cut(msg.Payload, "$")
+				fn(fromID, key)
 			}
 		}
 	}(m.done, m.pubSub)

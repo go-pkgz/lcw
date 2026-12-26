@@ -33,6 +33,15 @@ func (o *Workers[V]) fits(key string, data V) bool {
 // Option func type
 type Option[V any] func(o *Workers[V]) error
 
+func (o *Workers[V]) applyOptions(opts []Option[V]) error {
+	for _, opt := range opts {
+		if err := opt(o); err != nil {
+			return fmt.Errorf("failed to set cache option: %w", err)
+		}
+	}
+	return nil
+}
+
 // WorkerOptions holds the option setting methods
 type WorkerOptions[T any] struct{}
 

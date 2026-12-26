@@ -40,10 +40,8 @@ func NewRedisCache[V any](backend redis.UniversalClient, opts ...Option[V]) (*Re
 			ttl: 5 * time.Minute,
 		},
 	}
-	for _, opt := range opts {
-		if err := opt(&res.Workers); err != nil {
-			return nil, fmt.Errorf("failed to set cache option: %w", err)
-		}
+	if err := res.applyOptions(opts); err != nil {
+		return nil, err
 	}
 
 	// check if underlying type is string, so we can safely store it in Redis
@@ -109,9 +107,10 @@ func (c *RedisCache[V]) eachNode(attempts int, fn func(ctx context.Context, node
 
 // scanKeys returns all physical keys belonging to this cache
 func (c *RedisCache[V]) scanKeys(attempts int) (res []string) {
+	pattern := escapeGlob(c.redisKeyPrefix) + "*"
 	var lock sync.Mutex
 	c.eachNode(attempts, func(ctx context.Context, node redis.Cmdable) error {
-		keys, err := node.Keys(ctx, escapeGlob(c.redisKeyPrefix)+"*").Result()
+		keys, err := node.Keys(ctx, pattern).Result()
 		if err != nil {
 			return err
 		}

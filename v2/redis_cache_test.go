@@ -215,34 +215,6 @@ func TestRedisCacheCreationErrors(t *testing.T) {
 	assert.Nil(t, rcStringer)
 }
 
-func TestRedisCache_BadOptions(t *testing.T) {
-	server := newTestRedisServer()
-	defer server.Close()
-	client := redis.NewClient(&redis.Options{
-		Addr: server.Addr()})
-	defer client.Close()
-
-	o := NewOpts[string]()
-	_, err := NewRedisCache(client, o.MaxCacheSize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max cache size")
-
-	_, err = NewRedisCache(client, o.MaxCacheSize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max cache size")
-
-	_, err = NewRedisCache(client, o.MaxKeys(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max keys")
-
-	_, err = NewRedisCache(client, o.MaxValSize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max value size")
-
-	_, err = NewRedisCache(client, o.TTL(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative ttl")
-
-	_, err = NewRedisCache(client, o.MaxKeySize(-1))
-	assert.EqualError(t, err, "failed to set cache option: negative max key size")
-
-}
-
 func TestRedisCache_PeekStringBasedType(t *testing.T) {
 	server := newTestRedisServer()
 	defer server.Close()

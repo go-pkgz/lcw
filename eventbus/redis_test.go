@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,15 +33,26 @@ func TestRedisPubSub(t *testing.T) {
 	redisPubSub, err := NewRedisPubSub("127.0.0.1:6379", channel)
 	require.NoError(t, err)
 	require.NotNil(t, redisPubSub)
-	var called []string
-	assert.Nil(t, redisPubSub.Subscribe(func(fromID, key string) {
-		called = append(called, fromID, key)
+	closeBus := sync.OnceValue(redisPubSub.Close) // a second Close panics
+	defer func() { _ = closeBus() }()
+
+	received := make(chan [2]string, 10)
+	require.NoError(t, redisPubSub.Subscribe(func(fromID, key string) {
+		received <- [2]string{fromID, key}
 	}))
-	assert.NoError(t, redisPubSub.Publish("test_fromID", "$test$key$"))
-	// Sleep which waits for Subscribe goroutine to pick up published changes
-	time.Sleep(time.Second)
-	assert.NoError(t, redisPubSub.Close())
-	assert.Equal(t, []string{"test_fromID", "$test$key$"}, called)
+
+	// a second key makes a duplicate delivery of the first visible
+	for _, key := range []string{"$test$key$", "next"} {
+		require.NoError(t, redisPubSub.Publish("test_fromID", key))
+		select {
+		case msg := <-received:
+			assert.Equal(t, [2]string{"test_fromID", key}, msg)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no message for key %q", key)
+		}
+	}
+	assert.NoError(t, closeBus())
+	assert.Empty(t, received, "each message delivered once")
 }
 
 func TestRedisPubSub_ConnectionLost(t *testing.T) {

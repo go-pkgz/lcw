@@ -30,6 +30,15 @@ func (o *options) fits(key string, data any) bool {
 // Option func type
 type Option func(o *options) error
 
+func (o *options) applyOptions(opts []Option) error {
+	for _, opt := range opts {
+		if err := opt(o); err != nil {
+			return fmt.Errorf("failed to set cache option: %w", err)
+		}
+	}
+	return nil
+}
+
 // MaxValSize functional option defines the largest value's size allowed to be cached.
 // Applies to values implementing Sizer as well as []byte and string, other types are not limited.
 // By default it is 0, which means unlimited.

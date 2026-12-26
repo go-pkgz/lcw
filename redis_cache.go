@@ -2,7 +2,9 @@ package lcw
 
 import (
 	"context"
+	"encoding"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -144,7 +146,7 @@ func (c *RedisCache) Get(key string, fn func() (any, error)) (data any, err erro
 			return data, nil
 		}
 
-		if _, setErr := c.backend.Set(context.Background(), c.fullKey(key), data, c.ttl).Result(); setErr != nil {
+		if _, setErr := c.backend.Set(context.Background(), c.fullKey(key), toRedis(data), c.ttl).Result(); setErr != nil {
 			c.errors.Add(1)
 			return data, setErr
 		}
@@ -166,6 +168,19 @@ func (c *RedisCache) lookup(key string) (val string, found bool, err error) {
 		c.errors.Add(1)
 		return val, false, err
 	}
+}
+
+// toRedis returns the value to hand to the redis client. go-redis writes a string or an encoding.BinaryMarshaler but
+// refuses other named string types, so those are passed as their underlying string
+func toRedis(data any) any {
+	switch data.(type) {
+	case string, encoding.BinaryMarshaler:
+		return data
+	}
+	if v := reflect.ValueOf(data); v.Kind() == reflect.String {
+		return v.String()
+	}
+	return data
 }
 
 // Invalidate removes keys with passed predicate fn, i.e. fn(key) should be true to get evicted

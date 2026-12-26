@@ -232,7 +232,7 @@ func TestCache_MaxKeySize(t *testing.T) {
 	forEachCache(t, []Option{MaxKeySize(5)}, func(t *testing.T, c countedCache) {
 		assertGet(t, c, "key", "value", "value")
 		assertGet(t, c, "key", "valueXXX", "value")
-		assertGet(t, c, "key1234", "value", "value") // too long a key, not cached
+		assertGet(t, c, "key1234", "value", "value")
 		assertGet(t, c, "key1234", "valueXYZ", "valueXYZ")
 	})
 }

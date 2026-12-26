@@ -131,12 +131,10 @@ func TestCache_MaxValueSize(t *testing.T) {
 		assertGet(t, c, "key-Big", "12345678901", "12345678901")
 		assertGet(t, c, "key-Big", "result-big", "result-big")
 
-		// the limit still applies after a value that fits
 		assertGet(t, c, "key-Big2", "12345678901", "12345678901")
 		assertGet(t, c, "key-Big2", "xyz", "xyz")
 	})
 
-	// a plain string is sized by its length, even without Sizer
 	plain := NewOpts[string]()
 	plainOpts := []Option[string]{plain.MaxKeys(5), plain.MaxValSize(10)}
 	forEachCache(t, plainOpts, func(t *testing.T, c countedCache[string]) {
@@ -216,7 +214,7 @@ func TestCache_MaxKeySize(t *testing.T) {
 	forEachCache(t, opts, func(t *testing.T, c countedCache[sizedString]) {
 		assertGet(t, c, "key", "value", "value")
 		assertGet(t, c, "key", "valueXXX", "value")
-		assertGet(t, c, "key1234", "value", "value") // too long a key, not cached
+		assertGet(t, c, "key1234", "value", "value")
 		assertGet(t, c, "key1234", "valueXYZ", "valueXYZ")
 	})
 }

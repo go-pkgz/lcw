@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -52,9 +55,62 @@ func (c *RedisCache) fullKey(key string) string {
 	return c.redisKeyPrefix + key
 }
 
+// nodeAttempts is the number of attempts for a command sent to a node of a cluster or a ring
+const nodeAttempts = 3
+
+// eachNode calls fn for every server with keys: all masters of a cluster, all shards of a ring, or the only server of
+// another client. The calls for several servers run at the same time.
+// Cluster and ring clients send commands without a key, such as Keys and FlushDB, to a single node.
+// A failed fn is repeated on a node up to the number of attempts, or not at all if the client has retries turned off.
+func (c *RedisCache) eachNode(attempts int, fn func(ctx context.Context, node redis.Cmdable) error) {
+	onNode := func(ctx context.Context, node *redis.Client) error {
+		for i := 0; i < attempts; i++ { // node clients have retries disabled by default
+			if fn(ctx, node) == nil {
+				break
+			}
+		}
+		return nil
+	}
+	switch client := c.backend.(type) {
+	case *redis.ClusterClient:
+		if client.Options().MaxRedirects == 0 {
+			attempts = 1
+		}
+		_ = client.ForEachMaster(context.Background(), onNode)
+	case *redis.Ring:
+		if client.Options().MaxRetries == 0 {
+			attempts = 1
+		}
+		_ = client.ForEachShard(context.Background(), onNode)
+	default:
+		_ = fn(context.Background(), client)
+	}
+}
+
 // scanKeys returns all physical keys belonging to this cache
-func (c *RedisCache) scanKeys() []string {
-	return c.backend.Keys(context.Background(), escapeGlob(c.redisKeyPrefix)+"*").Val()
+func (c *RedisCache) scanKeys(attempts int) (res []string) {
+	var lock sync.Mutex
+	c.eachNode(attempts, func(ctx context.Context, node redis.Cmdable) error {
+		keys, err := node.Keys(ctx, escapeGlob(c.redisKeyPrefix)+"*").Result()
+		if err != nil {
+			return err
+		}
+		lock.Lock()
+		defer lock.Unlock()
+		res = append(res, keys...)
+		return nil
+	})
+	slices.Sort(res) // two shards of a ring can have the same key after one of them was down
+	return slices.Compact(res)
+}
+
+// del removes a physical key, on a ring from every live shard: a shard that was down can have an old copy
+func (c *RedisCache) del(key string) {
+	if _, ok := c.backend.(*redis.Ring); ok {
+		c.eachNode(nodeAttempts, func(ctx context.Context, node redis.Cmdable) error { return node.Del(ctx, key).Err() })
+		return
+	}
+	c.backend.Del(context.Background(), key)
 }
 
 // Get gets value by key or load with fn if not found in cache
@@ -108,9 +164,9 @@ func (c *RedisCache) lookup(key string) (val string, found bool, err error) {
 
 // Invalidate removes keys with passed predicate fn, i.e. fn(key) should be true to get evicted
 func (c *RedisCache) Invalidate(fn func(key string) bool) {
-	for _, key := range c.scanKeys() { // Keys() returns copy of cache's key, safe to remove directly
+	for _, key := range c.scanKeys(nodeAttempts) { // Keys() returns copy of cache's key, safe to remove directly
 		if fn(strings.TrimPrefix(key, c.redisKeyPrefix)) {
-			c.backend.Del(context.Background(), key)
+			c.del(key)
 		}
 	}
 }
@@ -127,27 +183,24 @@ func (c *RedisCache) Peek(key string) (any, bool) {
 // Purge clears the cache completely. Without RedisKeyPrefix set it flushes the whole redis database.
 func (c *RedisCache) Purge() {
 	if c.redisKeyPrefix == "" {
-		c.backend.FlushDB(context.Background())
+		c.eachNode(nodeAttempts, func(ctx context.Context, node redis.Cmdable) error { return node.FlushDB(ctx).Err() })
 		return
 	}
 	// deleted one by one, a multi-key Del is routed by the first key's slot
 	// and fails across slots on a cluster client
-	for _, key := range c.scanKeys() {
-		c.backend.Del(context.Background(), key)
+	for _, key := range c.scanKeys(nodeAttempts) {
+		c.del(key)
 	}
 }
 
 // Delete cache item by key
 func (c *RedisCache) Delete(key string) {
-	c.backend.Del(context.Background(), c.fullKey(key))
+	c.del(c.fullKey(key))
 }
 
 // Keys gets all keys for the cache
 func (c *RedisCache) Keys() (res []string) {
-	keys := c.scanKeys()
-	if c.redisKeyPrefix == "" {
-		return keys
-	}
+	keys := c.scanKeys(nodeAttempts)
 	res = make([]string, 0, len(keys))
 	for _, key := range keys {
 		res = append(res, strings.TrimPrefix(key, c.redisKeyPrefix))
@@ -174,11 +227,17 @@ func (c *RedisCache) size() int64 {
 	return 0
 }
 
+// keys counts the keys. It runs for every new key if MaxKeys is set, so a failed command is not repeated.
 func (c *RedisCache) keys() int {
 	if c.redisKeyPrefix == "" {
-		return int(c.backend.DBSize(context.Background()).Val())
+		var size atomic.Int64
+		c.eachNode(1, func(ctx context.Context, node redis.Cmdable) error {
+			size.Add(node.DBSize(ctx).Val())
+			return nil
+		})
+		return int(size.Load())
 	}
-	return len(c.scanKeys())
+	return len(c.scanKeys(1))
 }
 
 func (c *RedisCache) allowed(key string, data any) bool {

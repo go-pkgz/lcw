@@ -234,9 +234,9 @@ func TestLruCache_MaxKeysWithRedis(t *testing.T) {
 // ExampleLruCache illustrates the use of LRU loading cache
 func ExampleLruCache() {
 	// set up test server for single response
-	var hitCount int
+	var hitCount atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.String() == "/post/42" && hitCount == 0 {
+		if r.URL.String() == "/post/42" && hitCount.Add(1) == 1 {
 			_, _ = w.Write([]byte("<html><body>test response</body></html>"))
 			return
 		}

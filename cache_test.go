@@ -83,371 +83,284 @@ func TestCache_BadOptions(t *testing.T) {
 }
 
 func TestCache_Get(t *testing.T) {
-	caches, teardown := cachesTestList(t)
-	defer teardown()
-
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			var coldCalls atomic.Int32
-			res, err := c.Get("key", func() (any, error) {
-				coldCalls.Add(1)
-				return "result", nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, "result", res.(string))
-			assert.Equal(t, int32(1), coldCalls.Load())
-
-			res, err = c.Get("key", func() (any, error) {
-				coldCalls.Add(1)
-				return "result2", nil
-			})
-
-			assert.NoError(t, err)
-			assert.Equal(t, "result", res.(string))
-			assert.Equal(t, int32(1), coldCalls.Load(), "cache hit")
-
-			_, err = c.Get("key-2", func() (any, error) {
-				coldCalls.Add(1)
-				return "result2", fmt.Errorf("some error")
-			})
-			assert.Error(t, err)
-			assert.Equal(t, int32(2), coldCalls.Load(), "cache hit")
-
-			_, err = c.Get("key-2", func() (any, error) {
-				coldCalls.Add(1)
-				return "result2", fmt.Errorf("some error")
-			})
-			assert.Error(t, err)
-			assert.Equal(t, int32(3), coldCalls.Load(), "cache hit")
+	forEachCache(t, nil, func(t *testing.T, c countedCache) {
+		var coldCalls atomic.Int32
+		res, err := c.Get("key", func() (any, error) {
+			coldCalls.Add(1)
+			return "result", nil
 		})
-	}
+		assert.NoError(t, err)
+		assert.Equal(t, "result", res.(string))
+		assert.Equal(t, int32(1), coldCalls.Load())
+
+		res, err = c.Get("key", func() (any, error) {
+			coldCalls.Add(1)
+			return "result2", nil
+		})
+
+		assert.NoError(t, err)
+		assert.Equal(t, "result", res.(string))
+		assert.Equal(t, int32(1), coldCalls.Load(), "cache hit")
+
+		_, err = c.Get("key-2", func() (any, error) {
+			coldCalls.Add(1)
+			return "result2", fmt.Errorf("some error")
+		})
+		assert.Error(t, err)
+		assert.Equal(t, int32(2), coldCalls.Load(), "cache hit")
+
+		_, err = c.Get("key-2", func() (any, error) {
+			coldCalls.Add(1)
+			return "result2", fmt.Errorf("some error")
+		})
+		assert.Error(t, err)
+		assert.Equal(t, int32(3), coldCalls.Load(), "cache hit")
+	})
 }
 
 func TestCache_MaxValueSize(t *testing.T) {
-	caches, teardown := cachesTestList(t, MaxKeys(5), MaxValSize(10))
-	defer teardown()
-
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			// put good size value to cache and make sure it cached
-			res, err := c.Get("key-Z", func() (any, error) {
-				return sizedString("result-Z"), nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, sizedString("result-Z"), res.(sizedString))
-
-			res, err = c.Get("key-Z", func() (any, error) {
-				return sizedString("result-Zzzz"), nil
-			})
-			if s, ok := res.(string); ok {
-				res = sizedString(s)
-			}
-			assert.NoError(t, err)
-			assert.Equal(t, sizedString("result-Z"), res.(sizedString), "got cached value")
-
-			// put too big value to cache and make sure it is not cached
-			res, err = c.Get("key-Big", func() (any, error) {
-				return sizedString("12345678901"), nil
-			})
-			if s, ok := res.(string); ok {
-				res = sizedString(s)
-			}
-			assert.NoError(t, err)
-			assert.Equal(t, sizedString("12345678901"), res.(sizedString))
-
-			res, err = c.Get("key-Big", func() (any, error) {
-				return sizedString("result-big"), nil
-			})
-			if s, ok := res.(string); ok {
-				res = sizedString(s)
-			}
-			assert.NoError(t, err)
-			assert.Equal(t, sizedString("result-big"), res.(sizedString), "got not cached value")
-
-			// put too big plain string to cache, sized by length even without Sizer
-			res, err = c.Get("key-Big2", func() (any, error) {
-				return "12345678901", nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, "12345678901", res.(string))
-
-			res, err = c.Get("key-Big2", func() (any, error) {
-				return "xyz", nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, "xyz", res.(string), "too long string, not cached")
+	forEachCache(t, []Option{MaxKeys(5), MaxValSize(10)}, func(t *testing.T, c countedCache) {
+		// put good size value to cache and make sure it cached
+		res, err := c.Get("key-Z", func() (any, error) {
+			return sizedString("result-Z"), nil
 		})
-	}
+		assert.NoError(t, err)
+		assert.Equal(t, sizedString("result-Z"), res.(sizedString))
+
+		res, err = c.Get("key-Z", func() (any, error) {
+			return sizedString("result-Zzzz"), nil
+		})
+		if s, ok := res.(string); ok {
+			res = sizedString(s)
+		}
+		assert.NoError(t, err)
+		assert.Equal(t, sizedString("result-Z"), res.(sizedString), "got cached value")
+
+		// put too big value to cache and make sure it is not cached
+		res, err = c.Get("key-Big", func() (any, error) {
+			return sizedString("12345678901"), nil
+		})
+		if s, ok := res.(string); ok {
+			res = sizedString(s)
+		}
+		assert.NoError(t, err)
+		assert.Equal(t, sizedString("12345678901"), res.(sizedString))
+
+		res, err = c.Get("key-Big", func() (any, error) {
+			return sizedString("result-big"), nil
+		})
+		if s, ok := res.(string); ok {
+			res = sizedString(s)
+		}
+		assert.NoError(t, err)
+		assert.Equal(t, sizedString("result-big"), res.(sizedString), "got not cached value")
+
+		// put too big plain string to cache, sized by length even without Sizer
+		assertGet(t, c, "key-Big2", "12345678901", "12345678901")
+		assertGet(t, c, "key-Big2", "xyz", "xyz")
+	})
 }
 
 func TestCache_MaxCacheSize(t *testing.T) {
-	caches, teardown := cachesTestList(t, MaxKeys(50), MaxCacheSize(20))
-	defer teardown()
-
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			// put good size value to cache and make sure it cached
-			res, err := c.Get("key-Z", func() (any, error) {
-				return sizedString("result-Z"), nil
-			})
-			assert.NoError(t, err)
-			if s, ok := res.(string); ok {
-				res = sizedString(s)
-			}
-			assert.Equal(t, sizedString("result-Z"), res.(sizedString))
-			res, err = c.Get("key-Z", func() (any, error) {
-				return sizedString("result-Zzzz"), nil
-			})
-			if s, ok := res.(string); ok {
-				res = sizedString(s)
-			}
-			assert.NoError(t, err)
-			assert.Equal(t, sizedString("result-Z"), res.(sizedString), "got cached value")
-			if _, ok := c.(*RedisCache); !ok {
-				assert.Equal(t, int64(8), c.size())
-			}
-			_, err = c.Get("key-Z2", func() (any, error) {
-				return sizedString("result-Y"), nil
-			})
-			assert.NoError(t, err)
-			if _, ok := c.(*RedisCache); !ok {
-				assert.Equal(t, int64(16), c.size())
-			}
-
-			// this will cause removal
-			_, err = c.Get("key-Z3", func() (any, error) {
-				return sizedString("result-Z"), nil
-			})
-			assert.NoError(t, err)
-			if _, ok := c.(*RedisCache); !ok {
-				assert.Equal(t, int64(16), c.size())
-				// Due RedisCache does not support MaxCacheSize this assert should be skipped
-				assert.Equal(t, 2, c.keys())
-			}
+	forEachCache(t, []Option{MaxKeys(50), MaxCacheSize(20)}, func(t *testing.T, c countedCache) {
+		// put good size value to cache and make sure it cached
+		res, err := c.Get("key-Z", func() (any, error) {
+			return sizedString("result-Z"), nil
 		})
-	}
+		assert.NoError(t, err)
+		if s, ok := res.(string); ok {
+			res = sizedString(s)
+		}
+		assert.Equal(t, sizedString("result-Z"), res.(sizedString))
+		res, err = c.Get("key-Z", func() (any, error) {
+			return sizedString("result-Zzzz"), nil
+		})
+		if s, ok := res.(string); ok {
+			res = sizedString(s)
+		}
+		assert.NoError(t, err)
+		assert.Equal(t, sizedString("result-Z"), res.(sizedString), "got cached value")
+		if _, ok := c.(*RedisCache); !ok {
+			assert.Equal(t, int64(8), c.size())
+		}
+		_, err = c.Get("key-Z2", func() (any, error) {
+			return sizedString("result-Y"), nil
+		})
+		assert.NoError(t, err)
+		if _, ok := c.(*RedisCache); !ok {
+			assert.Equal(t, int64(16), c.size())
+		}
+
+		// this will cause removal
+		_, err = c.Get("key-Z3", func() (any, error) {
+			return sizedString("result-Z"), nil
+		})
+		assert.NoError(t, err)
+		if _, ok := c.(*RedisCache); !ok {
+			assert.Equal(t, int64(16), c.size())
+			// Due RedisCache does not support MaxCacheSize this assert should be skipped
+			assert.Equal(t, 2, c.keys())
+		}
+	})
 }
 
 func TestCache_MaxCacheSizeParallel(t *testing.T) {
-	caches, teardown := cachesTestList(t, MaxCacheSize(123), MaxKeys(10000))
-	defer teardown()
-
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			wg := sync.WaitGroup{}
-			for i := 0; i < 1000; i++ {
-				wg.Add(1)
-				i := i
-				go func() {
-					//nolint:gosec // not used for security	purpose
-					time.Sleep(time.Duration(rand.Intn(100)) * time.Nanosecond)
-					defer wg.Done()
-					res, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
-						return sizedString(fmt.Sprintf("result-%d", i)), nil
-					})
-					require.NoError(t, err)
-					require.Equal(t, sizedString(fmt.Sprintf("result-%d", i)), res.(sizedString))
-				}()
-			}
-			wg.Wait()
-			assert.True(t, c.size() <= 123 && c.size() >= 0)
-			t.Log("size", c.size())
-		})
-	}
-
+	forEachCache(t, []Option{MaxCacheSize(123), MaxKeys(10000)}, func(t *testing.T, c countedCache) {
+		wg := sync.WaitGroup{}
+		for i := 0; i < 1000; i++ {
+			wg.Add(1)
+			i := i
+			go func() {
+				//nolint:gosec // not used for security	purpose
+				time.Sleep(time.Duration(rand.Intn(100)) * time.Nanosecond)
+				defer wg.Done()
+				res, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
+					return sizedString(fmt.Sprintf("result-%d", i)), nil
+				})
+				if assert.NoError(t, err) {
+					assert.Equal(t, sizedString(fmt.Sprintf("result-%d", i)), res)
+				}
+			}()
+		}
+		wg.Wait()
+		assert.True(t, c.size() <= 123 && c.size() >= 0)
+		t.Log("size", c.size())
+	})
 }
 
 func TestCache_MaxKeySize(t *testing.T) {
-	caches, teardown := cachesTestList(t, MaxKeySize(5))
-	defer teardown()
-
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			res, err := c.Get("key", func() (any, error) {
-				return "value", nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, "value", res.(string))
-
-			res, err = c.Get("key", func() (any, error) {
-				return "valueXXX", nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, "value", res.(string), "cached")
-
-			res, err = c.Get("key1234", func() (any, error) {
-				return "value", nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, "value", res.(string))
-
-			res, err = c.Get("key1234", func() (any, error) {
-				return "valueXYZ", nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, "valueXYZ", res.(string), "not cached")
-		})
-	}
+	forEachCache(t, []Option{MaxKeySize(5)}, func(t *testing.T, c countedCache) {
+		assertGet(t, c, "key", "value", "value")
+		assertGet(t, c, "key", "valueXXX", "value")
+		assertGet(t, c, "key1234", "value", "value") // too long a key, not cached
+		assertGet(t, c, "key1234", "valueXYZ", "valueXYZ")
+	})
 }
 
 func TestCache_Peek(t *testing.T) {
-	caches, teardown := cachesTestList(t)
-	defer teardown()
-
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			var coldCalls atomic.Int32
-			res, err := c.Get("key", func() (any, error) {
-				coldCalls.Add(1)
-				return "result", nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, "result", res.(string))
-			assert.Equal(t, int32(1), coldCalls.Load())
-
-			r, ok := c.Peek("key")
-			assert.True(t, ok)
-			assert.Equal(t, "result", r.(string))
+	forEachCache(t, nil, func(t *testing.T, c countedCache) {
+		var coldCalls atomic.Int32
+		res, err := c.Get("key", func() (any, error) {
+			coldCalls.Add(1)
+			return "result", nil
 		})
-	}
+		assert.NoError(t, err)
+		assert.Equal(t, "result", res.(string))
+		assert.Equal(t, int32(1), coldCalls.Load())
+
+		r, ok := c.Peek("key")
+		assert.True(t, ok)
+		assert.Equal(t, "result", r.(string))
+	})
 }
 
 func TestLruCache_ParallelHits(t *testing.T) {
-	caches, teardown := cachesTestList(t)
-	defer teardown()
+	forEachCache(t, nil, func(t *testing.T, c countedCache) {
+		var coldCalls atomic.Int32
 
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			var coldCalls atomic.Int32
-
-			res, err := c.Get("key", func() (any, error) {
-				return "value", nil
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, "value", res.(string))
-
-			wg := sync.WaitGroup{}
-			for i := 0; i < 1000; i++ {
-				wg.Add(1)
-				i := i
-				go func() {
-					defer wg.Done()
-					res, err := c.Get("key", func() (any, error) {
-						coldCalls.Add(1)
-						return fmt.Sprintf("result-%d", i), nil
-					})
-					require.NoError(t, err)
-					require.Equal(t, "value", res.(string))
-				}()
-			}
-			wg.Wait()
-			assert.Equal(t, int32(0), coldCalls.Load())
+		res, err := c.Get("key", func() (any, error) {
+			return "value", nil
 		})
-	}
+		assert.NoError(t, err)
+		assert.Equal(t, "value", res.(string))
+
+		wg := sync.WaitGroup{}
+		for i := 0; i < 1000; i++ {
+			wg.Add(1)
+			i := i
+			go func() {
+				defer wg.Done()
+				res, err := c.Get("key", func() (any, error) {
+					coldCalls.Add(1)
+					return fmt.Sprintf("result-%d", i), nil
+				})
+				if assert.NoError(t, err) {
+					assert.Equal(t, "value", res, "worker %d", i)
+				}
+			}()
+		}
+		wg.Wait()
+		assert.Equal(t, int32(0), coldCalls.Load())
+	})
 }
 
 func TestCache_Purge(t *testing.T) {
-	caches, teardown := cachesTestList(t)
-	defer teardown()
+	forEachCache(t, nil, func(t *testing.T, c countedCache) {
+		var coldCalls atomic.Int32
+		// fill cache
+		for i := 0; i < 1000; i++ {
+			i := i
+			_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
+				coldCalls.Add(1)
+				return fmt.Sprintf("result-%d", i), nil
+			})
+			require.NoError(t, err)
+		}
+		assert.Equal(t, int32(1000), coldCalls.Load())
+		assert.Equal(t, 1000, c.keys())
 
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			var coldCalls atomic.Int32
-			// fill cache
-			for i := 0; i < 1000; i++ {
-				i := i
-				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
-					coldCalls.Add(1)
-					return fmt.Sprintf("result-%d", i), nil
-				})
-				require.NoError(t, err)
-			}
-			assert.Equal(t, int32(1000), coldCalls.Load())
-			assert.Equal(t, 1000, c.keys())
-
-			c.Purge()
-			assert.Equal(t, 0, c.keys(), "all keys removed")
-		})
-	}
+		c.Purge()
+		assert.Equal(t, 0, c.keys(), "all keys removed")
+	})
 }
 
 func TestCache_Invalidate(t *testing.T) {
-	caches, teardown := cachesTestList(t)
-	defer teardown()
+	forEachCache(t, nil, func(t *testing.T, c countedCache) {
+		var coldCalls atomic.Int32
 
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			var coldCalls atomic.Int32
-
-			// fill cache
-			for i := 0; i < 1000; i++ {
-				i := i
-				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
-					coldCalls.Add(1)
-					return fmt.Sprintf("result-%d", i), nil
-				})
-				require.NoError(t, err)
-			}
-			assert.Equal(t, int32(1000), coldCalls.Load())
-			assert.Equal(t, 1000, c.keys())
-
-			c.Invalidate(func(key string) bool {
-				return strings.HasSuffix(key, "0")
-			})
-
-			assert.Equal(t, 900, c.keys(), "100 keys removed")
-			res, err := c.Get("key-1", func() (any, error) {
+		// fill cache
+		for i := 0; i < 1000; i++ {
+			i := i
+			_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
 				coldCalls.Add(1)
-				return "result-xxx", nil
+				return fmt.Sprintf("result-%d", i), nil
 			})
 			require.NoError(t, err)
-			assert.Equal(t, "result-1", res.(string), "from the cache")
+		}
+		assert.Equal(t, int32(1000), coldCalls.Load())
+		assert.Equal(t, 1000, c.keys())
 
-			res, err = c.Get("key-10", func() (any, error) {
-				coldCalls.Add(1)
-				return "result-xxx", nil
-			})
-			require.NoError(t, err)
-			assert.Equal(t, "result-xxx", res.(string), "not from the cache")
+		c.Invalidate(func(key string) bool {
+			return strings.HasSuffix(key, "0")
 		})
-	}
+
+		assert.Equal(t, 900, c.keys(), "100 keys removed")
+		res, err := c.Get("key-1", func() (any, error) {
+			coldCalls.Add(1)
+			return "result-xxx", nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "result-1", res.(string), "from the cache")
+
+		res, err = c.Get("key-10", func() (any, error) {
+			coldCalls.Add(1)
+			return "result-xxx", nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "result-xxx", res.(string), "not from the cache")
+	})
 }
 
 func TestCache_Delete(t *testing.T) {
-	caches, teardown := cachesTestList(t)
-	defer teardown()
-
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			// fill cache
-			for i := 0; i < 1000; i++ {
-				i := i
-				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
-					return sizedString(fmt.Sprintf("result-%d", i)), nil
-				})
-				require.NoError(t, err)
-			}
-			assert.Equal(t, 1000, c.Stat().Keys)
-			if _, ok := c.(*RedisCache); !ok {
-				assert.Equal(t, int64(9890), c.Stat().Size)
-			}
-			c.Delete("key-2")
-			assert.Equal(t, 999, c.Stat().Keys)
-			if _, ok := c.(*RedisCache); !ok {
-				assert.Equal(t, int64(9890-8), c.Stat().Size)
-			}
-		})
-	}
+	forEachCache(t, nil, func(t *testing.T, c countedCache) {
+		// fill cache
+		for i := 0; i < 1000; i++ {
+			i := i
+			_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
+				return sizedString(fmt.Sprintf("result-%d", i)), nil
+			})
+			require.NoError(t, err)
+		}
+		assert.Equal(t, 1000, c.Stat().Keys)
+		if _, ok := c.(*RedisCache); !ok {
+			assert.Equal(t, int64(9890), c.Stat().Size)
+		}
+		c.Delete("key-2")
+		assert.Equal(t, 999, c.Stat().Keys)
+		if _, ok := c.(*RedisCache); !ok {
+			assert.Equal(t, int64(9890-8), c.Stat().Size)
+		}
+	})
 }
 
 func TestCache_DeleteWithEvent(t *testing.T) {
@@ -460,84 +373,72 @@ func TestCache_DeleteWithEvent(t *testing.T) {
 		evCount++
 	}
 
-	caches, teardown := cachesTestList(t, OnEvicted(onEvict))
-	defer teardown()
-
-	for _, c := range caches {
-		c := c
-
+	forEachCache(t, []Option{OnEvicted(onEvict)}, func(t *testing.T, c countedCache) {
 		evKey, evVal, evCount = "", "", 0
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			if _, ok := c.(*RedisCache); ok {
-				t.Skip("RedisCache doesn't support delete events")
-			}
-			// fill cache
-			for i := 0; i < 1000; i++ {
-				i := i
-				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
-					return sizedString(fmt.Sprintf("result-%d", i)), nil
-				})
-				require.NoError(t, err)
-			}
-			assert.Equal(t, 1000, c.Stat().Keys)
-			assert.Equal(t, int64(9890), c.Stat().Size)
+		if _, ok := c.(*RedisCache); ok {
+			t.Skip("RedisCache doesn't support delete events")
+		}
+		// fill cache
+		for i := 0; i < 1000; i++ {
+			i := i
+			_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
+				return sizedString(fmt.Sprintf("result-%d", i)), nil
+			})
+			require.NoError(t, err)
+		}
+		assert.Equal(t, 1000, c.Stat().Keys)
+		assert.Equal(t, int64(9890), c.Stat().Size)
 
-			c.Delete("key-2")
-			assert.Equal(t, 999, c.Stat().Keys)
-			assert.Equal(t, "key-2", evKey)
-			assert.Equal(t, sizedString("result-2"), evVal)
-			assert.Equal(t, 1, evCount)
-		})
-	}
+		c.Delete("key-2")
+		assert.Equal(t, 999, c.Stat().Keys)
+		assert.Equal(t, "key-2", evKey)
+		assert.Equal(t, sizedString("result-2"), evVal)
+		assert.Equal(t, 1, evCount)
+	})
 }
 
 func TestCache_StatDuringGet(t *testing.T) {
-	caches, teardown := cachesTestList(t)
-	defer teardown()
-
-	for _, c := range caches {
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			done := make(chan struct{})
-			var reader sync.WaitGroup
-			reader.Add(1)
-			go func() {
-				defer reader.Done()
-				for {
-					select {
-					case <-done:
-						return
-					default:
-						_ = c.Stat()
-						_ = fmt.Sprint(c)
-					}
+	forEachCache(t, nil, func(t *testing.T, c countedCache) {
+		done := make(chan struct{})
+		var reader sync.WaitGroup
+		reader.Add(1)
+		go func() {
+			defer reader.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = c.Stat()
+					_ = fmt.Sprint(c)
 				}
-			}()
-			var wg sync.WaitGroup
-			for i := 0; i < 4; i++ {
-				wg.Add(1)
-				go func(i int) {
-					defer wg.Done()
-					for j := 0; j < 25; j++ {
-						key := fmt.Sprintf("key-%d-%d", i, j)
-						_, err := c.Get(key, func() (any, error) { return "value", nil })
-						assert.NoError(t, err)
-						_, err = c.Get(key, func() (any, error) { return "other", nil })
-						assert.NoError(t, err)
-						_, err = c.Get("failed-"+key, func() (any, error) { return "", errors.New("failed") })
-						assert.Error(t, err)
-					}
-				}(i)
 			}
-			wg.Wait()
-			close(done)
-			reader.Wait()
-			stat := c.Stat()
-			assert.Equal(t, int64(100), stat.Hits)
-			assert.Equal(t, int64(100), stat.Misses)
-			assert.Equal(t, int64(100), stat.Errors)
-			assert.Equal(t, CacheStat{Hits: 100, Misses: 100, Errors: 100}.String(), fmt.Sprint(c), "String reports the counters")
-		})
-	}
+		}()
+		var wg sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				for j := 0; j < 25; j++ {
+					key := fmt.Sprintf("key-%d-%d", i, j)
+					_, err := c.Get(key, func() (any, error) { return "value", nil })
+					assert.NoError(t, err)
+					_, err = c.Get(key, func() (any, error) { return "other", nil })
+					assert.NoError(t, err)
+					_, err = c.Get("failed-"+key, func() (any, error) { return "", errors.New("failed") })
+					assert.Error(t, err)
+				}
+			}(i)
+		}
+		wg.Wait()
+		close(done)
+		reader.Wait()
+		stat := c.Stat()
+		assert.Equal(t, int64(100), stat.Hits)
+		assert.Equal(t, int64(100), stat.Misses)
+		assert.Equal(t, int64(100), stat.Errors)
+		assert.Equal(t, CacheStat{Hits: 100, Misses: 100, Errors: 100}.String(), fmt.Sprint(c), "String reports the counters")
+	})
 }
 
 type eagerPubSub struct{}
@@ -570,62 +471,56 @@ func TestCache_EventDuringSubscribe(t *testing.T) {
 }
 
 func TestCache_Stats(t *testing.T) {
-	caches, teardown := cachesTestList(t)
-	defer teardown()
-
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			// fill cache
-			for i := 0; i < 100; i++ {
-				i := i
-				_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
-					return sizedString(fmt.Sprintf("result-%d", i)), nil
-				})
-				require.NoError(t, err)
-			}
-			stats := c.Stat()
-			switch c.(type) {
-			case *RedisCache:
-				assert.Equal(t, CacheStat{Hits: 0, Misses: 100, Keys: 100, Size: 0}, stats)
-			default:
-				assert.Equal(t, CacheStat{Hits: 0, Misses: 100, Keys: 100, Size: 890}, stats)
-			}
-
-			_, err := c.Get("key-1", func() (any, error) {
-				return "xyz", nil
+	forEachCache(t, nil, func(t *testing.T, c countedCache) {
+		// fill cache
+		for i := 0; i < 100; i++ {
+			i := i
+			_, err := c.Get(fmt.Sprintf("key-%d", i), func() (any, error) {
+				return sizedString(fmt.Sprintf("result-%d", i)), nil
 			})
 			require.NoError(t, err)
-			switch c.(type) {
-			case *RedisCache:
-				assert.Equal(t, CacheStat{Hits: 1, Misses: 100, Keys: 100, Size: 0}, c.Stat())
-			default:
-				assert.Equal(t, CacheStat{Hits: 1, Misses: 100, Keys: 100, Size: 890}, c.Stat())
-			}
+		}
+		stats := c.Stat()
+		switch c.(type) {
+		case *RedisCache:
+			assert.Equal(t, CacheStat{Hits: 0, Misses: 100, Keys: 100, Size: 0}, stats)
+		default:
+			assert.Equal(t, CacheStat{Hits: 0, Misses: 100, Keys: 100, Size: 890}, stats)
+		}
 
-			_, err = c.Get("key-1123", func() (any, error) {
-				return sizedString("xyz"), nil
-			})
-			require.NoError(t, err)
-			switch c.(type) {
-			case *RedisCache:
-				assert.Equal(t, CacheStat{Hits: 1, Misses: 101, Keys: 101, Size: 0}, c.Stat())
-			default:
-				assert.Equal(t, CacheStat{Hits: 1, Misses: 101, Keys: 101, Size: 893}, c.Stat())
-			}
-
-			_, err = c.Get("key-9999", func() (any, error) {
-				return nil, fmt.Errorf("err")
-			})
-			require.Error(t, err)
-			switch c.(type) {
-			case *RedisCache:
-				assert.Equal(t, CacheStat{Hits: 1, Misses: 101, Keys: 101, Size: 0, Errors: 1}, c.Stat())
-			default:
-				assert.Equal(t, CacheStat{Hits: 1, Misses: 101, Keys: 101, Size: 893, Errors: 1}, c.Stat())
-			}
+		_, err := c.Get("key-1", func() (any, error) {
+			return "xyz", nil
 		})
-	}
+		require.NoError(t, err)
+		switch c.(type) {
+		case *RedisCache:
+			assert.Equal(t, CacheStat{Hits: 1, Misses: 100, Keys: 100, Size: 0}, c.Stat())
+		default:
+			assert.Equal(t, CacheStat{Hits: 1, Misses: 100, Keys: 100, Size: 890}, c.Stat())
+		}
+
+		_, err = c.Get("key-1123", func() (any, error) {
+			return sizedString("xyz"), nil
+		})
+		require.NoError(t, err)
+		switch c.(type) {
+		case *RedisCache:
+			assert.Equal(t, CacheStat{Hits: 1, Misses: 101, Keys: 101, Size: 0}, c.Stat())
+		default:
+			assert.Equal(t, CacheStat{Hits: 1, Misses: 101, Keys: 101, Size: 893}, c.Stat())
+		}
+
+		_, err = c.Get("key-9999", func() (any, error) {
+			return nil, fmt.Errorf("err")
+		})
+		require.Error(t, err)
+		switch c.(type) {
+		case *RedisCache:
+			assert.Equal(t, CacheStat{Hits: 1, Misses: 101, Keys: 101, Size: 0, Errors: 1}, c.Stat())
+		default:
+			assert.Equal(t, CacheStat{Hits: 1, Misses: 101, Keys: 101, Size: 893, Errors: 1}, c.Stat())
+		}
+	})
 }
 
 // ExampleLoadingCache_Get illustrates creation of a cache and loading value from it
@@ -726,28 +621,38 @@ type countedCache interface {
 	counts
 }
 
-func cachesTestList(t *testing.T, opts ...Option) (c []countedCache, teardown func()) {
-	caches := make([]countedCache, 0, 3)
+// assertGet offers value to the cache and checks what Get returns, want differs from value if the key is cached.
+func assertGet(t *testing.T, c countedCache, key string, value, want any) {
+	t.Helper()
+	res, err := c.Get(key, func() (any, error) { return value, nil })
+	assert.NoError(t, err, key)
+	assert.Equal(t, want, res, key)
+}
+
+func forEachCache(t *testing.T, opts []Option, check func(*testing.T, countedCache)) {
+	t.Helper()
 	ec, err := NewExpirableCache(opts...)
 	require.NoError(t, err, "can't make exp cache")
-	caches = append(caches, ec)
+	defer ec.Close()
+
 	lc, err := NewLruCache(opts...)
 	require.NoError(t, err, "can't make lru cache")
-	caches = append(caches, lc)
+	defer lc.Close()
 
 	server := newTestRedisServer()
-	client := redis.NewClient(&redis.Options{
-		Addr: server.Addr()})
+	defer server.Close()
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	rc, err := NewRedisCache(client, opts...)
-	require.NoError(t, err, "can't make redis cache")
-	caches = append(caches, rc)
-
-	return caches, func() {
+	if err != nil {
 		_ = client.Close()
-		_ = ec.Close()
-		_ = lc.Close()
-		_ = rc.Close()
-		server.Close()
+		t.Fatalf("can't make redis cache: %v", err)
+	}
+	defer rc.Close()
+
+	for _, c := range []countedCache{ec, lc, rc} {
+		c := c
+		name := strings.TrimPrefix(fmt.Sprintf("%T", c), "*lcw.")
+		t.Run(name, func(t *testing.T) { check(t, c) })
 	}
 }
 
@@ -823,41 +728,35 @@ func (m *mockPubSub) idleCond() *sync.Cond {
 }
 
 func TestCache_ConcurrentSameKeyLoad(t *testing.T) {
-	caches, teardown := cachesTestList(t, MaxKeys(50), MaxCacheSize(1000))
-	defer teardown()
+	forEachCache(t, []Option{MaxKeys(50), MaxCacheSize(1000)}, func(t *testing.T, c countedCache) {
+		var coldCalls atomic.Int32
+		var wg sync.WaitGroup
+		start := make(chan struct{})
 
-	for _, c := range caches {
-		c := c
-		t.Run(strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1), func(t *testing.T) {
-			var coldCalls atomic.Int32
-			var wg sync.WaitGroup
-			start := make(chan struct{})
+		for i := 0; i < 10; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				res, err := c.Get("key", func() (any, error) {
+					coldCalls.Add(1)
+					time.Sleep(10 * time.Millisecond) // make the overlap wide enough
+					return sizedString("result"), nil
+				})
+				assert.NoError(t, err)
+				if s, ok := res.(string); ok {
+					res = sizedString(s)
+				}
+				assert.Equal(t, sizedString("result"), res)
+			}()
+		}
+		close(start)
+		wg.Wait()
 
-			for i := 0; i < 10; i++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					<-start
-					res, err := c.Get("key", func() (any, error) {
-						coldCalls.Add(1)
-						time.Sleep(10 * time.Millisecond) // make the overlap wide enough
-						return sizedString("result"), nil
-					})
-					assert.NoError(t, err)
-					if s, ok := res.(string); ok {
-						res = sizedString(s)
-					}
-					assert.Equal(t, sizedString("result"), res)
-				}()
-			}
-			close(start)
-			wg.Wait()
-
-			assert.Equal(t, int32(1), coldCalls.Load(), "loaded once for all callers")
-			assert.Equal(t, 1, c.Stat().Keys)
-			assert.Equal(t, int64(1), c.Stat().Misses, "one miss counted")
-		})
-	}
+		assert.Equal(t, int32(1), coldCalls.Load(), "loaded once for all callers")
+		assert.Equal(t, 1, c.Stat().Keys)
+		assert.Equal(t, int64(1), c.Stat().Misses, "one miss counted")
+	})
 }
 
 func TestCache_ConcurrentSameKeySizeAccounting(t *testing.T) {
@@ -1006,10 +905,9 @@ func TestCache_LimitsInclusive(t *testing.T) {
 	}
 
 	for _, tt := range tbl {
-		caches, teardown := cachesTestList(t, tt.opts...)
-		for _, c := range caches {
-			name := strings.Replace(fmt.Sprintf("%T", c), "*lcw.", "", 1)
-			t.Run(tt.name+"/"+name, func(t *testing.T) {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			forEachCache(t, tt.opts, func(t *testing.T, c countedCache) {
 				if _, ok := c.(*RedisCache); ok && tt.noRedis {
 					t.Skip("not supported by redis")
 				}
@@ -1026,7 +924,6 @@ func TestCache_LimitsInclusive(t *testing.T) {
 					assert.Equal(t, v, res, "key %q expected to be cached", k)
 				}
 			})
-		}
-		teardown()
+		})
 	}
 }

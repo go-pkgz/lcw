@@ -436,8 +436,9 @@ func TestScache_Parallel(t *testing.T) {
 				coldCalls.Add(1)
 				return fmt.Appendf(nil, "result-%d", i), nil
 			})
-			require.NoError(t, err)
-			require.Equal(t, "value", string(res))
+			if assert.NoError(t, err) {
+				assert.Equal(t, "value", string(res), "worker %d", i)
+			}
 		}()
 	}
 	wg.Wait()
@@ -447,9 +448,9 @@ func TestScache_Parallel(t *testing.T) {
 // ExampleScache illustrates the use of Scache on top of LruCache
 func ExampleScache() {
 	// set up test server for single response
-	var hitCount int
+	var hitCount atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.String() == "/post/42" && hitCount == 0 {
+		if r.URL.String() == "/post/42" && hitCount.Add(1) == 1 {
 			_, _ = w.Write([]byte("<html><body>test response</body></html>"))
 			return
 		}

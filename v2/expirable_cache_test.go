@@ -597,3 +597,20 @@ func TestExpirableCache_CloseKeepsSizeOfLoadInFlight(t *testing.T) {
 	assert.Equal(t, []string{"b"}, c.Keys())
 	assert.Equal(t, int64(10), c.Stat().Size)
 }
+
+func TestExpirableCache_ShortTTL(t *testing.T) {
+	o := NewOpts[string]()
+
+	for _, ttl := range []time.Duration{1, 99} {
+		_, err := NewExpirableCache(o.TTL(ttl))
+		require.EqualError(t, err, fmt.Sprintf("ttl %v is too short, the minimum is 100ns", ttl))
+	}
+	_, err := New[string]("mem://expirable?ttl=1ns")
+	require.ErrorContains(t, err, "ttl 1ns is too short")
+
+	for _, opts := range [][]Option[string]{{o.TTL(0)}, {o.TTL(1), o.TTL(time.Minute)}} {
+		c, err := NewExpirableCache(opts...)
+		require.NoError(t, err)
+		require.NoError(t, c.Close())
+	}
+}

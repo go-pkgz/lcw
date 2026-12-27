@@ -314,6 +314,28 @@ func TestLruCache_SizeCallsCache(t *testing.T) {
 	assert.Equal(t, map[string]int64{"d": 10}, c.sizes)
 }
 
+func TestLruCache_ValueLargerThanMaxCacheSize(t *testing.T) {
+	o := NewOpts[string]()
+	c, err := NewLruCache(o.MaxCacheSize(10), o.OnEvicted(func(key string, _ string) {
+		t.Errorf("%s evicted", key)
+	}))
+	require.NoError(t, err)
+	for _, tt := range [][2]string{{"a", "12345"}, {"b", "1234"}, {"large", "12345678901"}} {
+		key, value := tt[0], tt[1]
+		v, e := c.Get(key, func() (string, error) { return value, nil })
+		require.NoError(t, e)
+		assert.Equal(t, value, v)
+	}
+	assert.ElementsMatch(t, []string{"a", "b"}, c.Keys())
+	assert.Equal(t, int64(9), c.Stat().Size)
+
+	c, err = NewLruCache(o.MaxCacheSize(10))
+	require.NoError(t, err)
+	_, err = c.Get("whole", func() (string, error) { return "1234567890", nil })
+	require.NoError(t, err)
+	assert.Equal(t, []string{"whole"}, c.Keys())
+}
+
 // a removal another cache asked for was published again, so two handlers that reload the key never stopped
 func TestLruCache_ReloadInOnEvictedWithBus(t *testing.T) {
 	ps := &mockPubSub{}

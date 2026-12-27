@@ -112,6 +112,9 @@ func (c *LruCache[V]) store(key string, data V) []evictedEntry[V] {
 		return nil
 	}
 	size, sized := sizeOf(data)
+	if sized && c.maxCacheSize > 0 && int64(size) > c.maxCacheSize { // it would evict all entries and then itself
+		return nil
+	}
 	return c.collect(func() {
 		c.backend.Add(key, data)
 		if !sized {

@@ -177,7 +177,8 @@ go test -race ./... && (cd v2 && go test -race ./...)
   A v2 `ExpirableCache` needs a TTL of at least 100 nanoseconds otherwise.
 - Limits are inclusive: a key of exactly `MaxKeySize` bytes and a value of exactly `MaxValSize` bytes are cached,
   and a cache holds up to `MaxKeys` keys and `MaxCacheSize` bytes.
-- At `MaxKeys` or `MaxCacheSize`, `LruCache` evicts the least recently used entries. `ExpirableCache`, and
+- At `MaxKeys` or `MaxCacheSize`, `LruCache` evicts the least recently used entries. A value larger than the whole
+  `MaxCacheSize` is returned but not cached. `ExpirableCache`, and
   `RedisCache` at `MaxKeys`, do not cache the new value, which is still returned, until older entries expire or
   are removed; with `TTL(0)` they never expire. In the v1 `ExpirableCache`, expired entries count against
   `MaxKeys` until they are removed, usually by the purge that runs every TTL/2, so a full cache takes no new keys

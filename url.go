@@ -23,6 +23,9 @@ func New(uri string) (LoadingCache, error) {
 	if err != nil {
 		return nil, uriError("parse cache uri", uri, err)
 	}
+	if strings.Contains(uri, "#") { // u.Fragment is empty for a # at the end
+		return nil, uriError("parse cache uri", uri, errors.New("unescaped # in uri"))
+	}
 
 	query, err := url.ParseQuery(u.RawQuery) // unlike u.Query, returns an error for an option it can't read
 	if err != nil {
@@ -116,23 +119,30 @@ func redisOptionsFromURL(u *url.URL) (*redis.Options, error) {
 		return nil, uriError("db from", u.String(), err)
 	}
 
+	var errs []error
+	timeout := func(name string) time.Duration {
+		raw := query.Get(name)
+		if raw == "" {
+			return 0
+		}
+		d, e := time.ParseDuration(raw)
+		if e != nil {
+			errs = append(errs, fmt.Errorf("%s query param %s: %w", name, raw, e))
+		}
+		return d
+	}
+
 	res := &redis.Options{
-		Addr:     net.JoinHostPort(u.Hostname(), u.Port()),
-		DB:       db,
-		Password: query.Get("password"),
-		Network:  query.Get("network"),
+		Addr:         net.JoinHostPort(u.Hostname(), u.Port()),
+		DB:           db,
+		Password:     query.Get("password"),
+		Network:      query.Get("network"),
+		DialTimeout:  timeout("dial_timeout"),
+		ReadTimeout:  timeout("read_timeout"),
+		WriteTimeout: timeout("write_timeout"),
 	}
-
-	if dialTimeout, err := time.ParseDuration(query.Get("dial_timeout")); err == nil {
-		res.DialTimeout = dialTimeout
-	}
-
-	if readTimeout, err := time.ParseDuration(query.Get("read_timeout")); err == nil {
-		res.ReadTimeout = readTimeout
-	}
-
-	if writeTimeout, err := time.ParseDuration(query.Get("write_timeout")); err == nil {
-		res.WriteTimeout = writeTimeout
+	if err := errors.Join(errs...); err != nil {
+		return nil, uriError("redis options from", u.String(), err)
 	}
 
 	return res, nil

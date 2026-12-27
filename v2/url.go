@@ -24,7 +24,10 @@ func New[V any](uri string) (LoadingCache[V], error) {
 		return nil, uriError("parse cache uri", uri, err)
 	}
 
-	query := u.Query()
+	query, err := url.ParseQuery(u.RawQuery) // unlike u.Query, returns an error for an option it can't read
+	if err != nil {
+		return nil, uriError("parse uri options", uri, err)
+	}
 	opts, err := optionsFromQuery[V](query)
 	if err != nil {
 		return nil, uriError("parse uri options", uri, err)
@@ -143,7 +146,8 @@ func uriError(action, uri string, err error) error {
 		return fmt.Errorf("%s %s: %w", action, uri, err)
 	}
 	var urlErr *url.Error
-	if errors.As(err, &urlErr) || canHavePassword(err.Error()) || strings.Contains(err.Error(), "://") {
+	var escapeErr url.EscapeError
+	if errors.As(err, &urlErr) || errors.As(err, &escapeErr) || canHavePassword(err.Error()) || strings.Contains(err.Error(), "://") {
 		return fmt.Errorf("%s [hidden uri]: invalid uri", action)
 	}
 	return fmt.Errorf("%s [hidden uri]: %w", action, err)

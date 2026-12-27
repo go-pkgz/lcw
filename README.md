@@ -74,6 +74,9 @@ func main() {
   `db` are required; also accepts `dial_timeout`, `read_timeout` and `write_timeout`
 - `nop://` - create Nop cache
 
+Options are separated by `&`. In a value, write `#` as `%23`, `%` as `%25`, `&` as `%26`, `+` as `%2B` and `;` as `%3B`.
+`New` returns an error for an unescaped `;` and for an invalid percent escape.
+
 ## Scoped cache
 
 `Scache` provides a wrapper on top of all implementations of `LoadingCache` with a number of special features:

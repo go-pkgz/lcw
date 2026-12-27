@@ -153,8 +153,28 @@ func TestUrl_NewFailed(t *testing.T) {
 	require.EqualError(t, err, "parse uri options mem://lru?max_keys=xyz: max_keys query param xyz: strconv.Atoi: parsing \"xyz\": invalid syntax")
 }
 
+func TestUrl_NewBrokenQuery(t *testing.T) {
+	for uri, msg := range map[string]string{
+		"mem://lru?max_keys=5;max_cache_size=10":                                  "invalid semicolon separator in query",
+		"mem://expirable?ttl=1m&max_keys=5;max_key_size=10":                       "invalid semicolon separator in query",
+		"redis://127.0.0.1:6379?db=1&max_keys=50;redis_key_prefix=lcw:":           "invalid semicolon separator in query",
+		"redis://127.0.0.1:6379?db=1&redis_key_prefix=100%":                       "invalid URL escape \"%\"",
+		"redis://127.0.0.1:6379?db=1&redis_key_prefix=lcw:&max_keys=50&ttl=1m%zz": "invalid URL escape \"%zz\"",
+	} {
+		t.Run(uri, func(t *testing.T) {
+			_, err := New[string](uri)
+			require.EqualError(t, err, "parse uri options "+uri+": "+msg)
+		})
+	}
+
+	c, err := New[string]("mem://lru?max_keys=5&redis_key_prefix=a%3Bb")
+	require.NoError(t, err, "an escaped semicolon is a part of the value")
+	assert.Equal(t, "a;b", c.(*LruCache[string]).redisKeyPrefix)
+}
+
 func TestUrl_NewErrorHidesPassword(t *testing.T) {
 	const noDB = `strconv.Atoi: parsing "": invalid syntax`
+	const semicolon = "invalid semicolon separator in query"
 	const badKeys = `max_keys query param ten: strconv.Atoi: parsing "ten": invalid syntax`
 	tbl := []struct {
 		name, uri, err string
@@ -165,7 +185,9 @@ func TestUrl_NewErrorHidesPassword(t *testing.T) {
 			"make redis for [hidden uri]: failed to set cache option: negative max keys"},
 		{"no db", "redis://127.0.0.1:6379?password=secret", "db from [hidden uri]: " + noDB},
 		{"hash in the password", "redis://127.0.0.1:6379?password=sec#ret&db=1", "db from [hidden uri]: " + noDB},
-		{"semicolon before the parameter", "redis://127.0.0.1:6379?db=1;password=secret", "db from [hidden uri]: " + noDB},
+		{"semicolon before the parameter", "redis://127.0.0.1:6379?db=1;password=secret", "parse uri options [hidden uri]: " + semicolon},
+		{"semicolon in the password", "redis://127.0.0.1:6379?db=1&password=sec;ret", "parse uri options [hidden uri]: " + semicolon},
+		{"bad escape in the password", "redis://127.0.0.1:6379?db=1&password=sec%ret", "parse uri options [hidden uri]: invalid uri"},
 		{"no question mark", "redis://127.0.0.1:6379&password=secret", "parse cache uri [hidden uri]: invalid uri"},
 		{"two question marks", "redis://127.0.0.1:6379?db=1?password=secret", "db from [hidden uri]: invalid uri"},
 		{"two question marks, option", "redis://127.0.0.1:6379?db=1&ttl=1m?password=secret", "parse uri options [hidden uri]: invalid uri"},

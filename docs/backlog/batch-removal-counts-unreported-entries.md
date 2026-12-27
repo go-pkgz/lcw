@@ -14,5 +14,5 @@ Repro: `MaxCacheSize(10)`, entries of 5 bytes each under `a` and `b`, `Purge`, a
 of 10 bytes under `c` at its first call. In `LruCache` this `c` is evicted, so a handler that loads `c` for every
 key hangs, as in `lru-hang-when-onevicted-reloads-oversized-value.md`.
 
-A fix subtracts the sizes of all the removed entries before the first call. `golang-lru` has no hook for that in its
-`Purge`, and removing the entries one by one lets a handler read an entry that is about to go.
+A fix subtracts the sizes of all the removed entries before the first call. `LruCache.update` and the loops in
+`ExpirableCache` have all of them at that point. Only the cleanup of expired entries reports them one by one.

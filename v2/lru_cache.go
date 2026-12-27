@@ -3,6 +3,7 @@ package lcw
 import (
 	"fmt"
 	"math"
+	"sync"
 	"sync/atomic"
 
 	"github.com/google/uuid"
@@ -21,6 +22,13 @@ type LruCache[V any] struct {
 	currentSize atomic.Int64
 	id          string // uuid identifying cache instance
 	loads       loadGroup[V]
+	updateMu    sync.Mutex // held while the backend changes, so each change collects only its own entries in evicted
+	evicted     []evictedEntry[V]
+}
+
+type evictedEntry[V any] struct {
+	key   string
+	value V
 }
 
 // NewLruCache makes LRU LoadingCache implementation, 1000 max keys by default
@@ -42,14 +50,8 @@ func NewLruCache[V any](opts ...Option[V]) (*LruCache[V], error) {
 }
 
 func (c *LruCache[V]) init() error {
-	onEvicted := func(key string, value V) {
-		if size, ok := sizeOf(value); ok { // before the handler, which may load another value
-			c.currentSize.Add(-1 * int64(size))
-		}
-		if c.onEvicted != nil {
-			c.onEvicted(key, value)
-		}
-		_ = c.eventBus.Publish(c.id, key) // signal invalidation to other nodes
+	onEvicted := func(key string, value V) { // runs inside the backend call that removed the entry, under updateMu
+		c.evicted = append(c.evicted, evictedEntry[V]{key: key, value: value})
 	}
 
 	var err error
@@ -101,7 +103,7 @@ func (c *LruCache[V]) store(key string, data V) {
 	if !c.fits(key, data) {
 		return
 	}
-	c.backend.Add(key, data)
+	c.update(func() { c.backend.Add(key, data) })
 
 	size, ok := sizeOf(data)
 	if !ok {
@@ -109,9 +111,38 @@ func (c *LruCache[V]) store(key string, data V) {
 	}
 	c.currentSize.Add(int64(size))
 	for c.maxCacheSize > 0 && c.currentSize.Load() > c.maxCacheSize {
-		if _, _, ok := c.backend.RemoveOldest(); !ok { // nothing left to evict
+		var removed bool
+		c.update(func() { _, _, removed = c.backend.RemoveOldest() })
+		if !removed { // nothing left to evict
 			break
 		}
+	}
+}
+
+func (c *LruCache[V]) update(fn func()) {
+	for _, e := range c.collect(fn) {
+		c.drop(e)
+		_ = c.eventBus.Publish(c.id, e.key) // signal invalidation to other nodes
+	}
+}
+
+// collect runs fn, a change of the backend, and returns the entries it removed. The caller handles them after the
+// lock is released, as OnEvicted may call back into the cache.
+func (c *LruCache[V]) collect(fn func()) []evictedEntry[V] {
+	c.updateMu.Lock()
+	defer c.updateMu.Unlock()
+	fn()
+	res := c.evicted
+	c.evicted = nil
+	return res
+}
+
+func (c *LruCache[V]) drop(e evictedEntry[V]) {
+	if size, ok := sizeOf(e.value); ok { // before the handler, which may load another value
+		c.currentSize.Add(-1 * int64(size))
+	}
+	if c.onEvicted != nil {
+		c.onEvicted(e.key, e.value)
 	}
 }
 
@@ -122,21 +153,21 @@ func (c *LruCache[V]) Peek(key string) (V, bool) {
 
 // Purge clears the cache completely.
 func (c *LruCache[V]) Purge() {
-	c.backend.Purge()
+	c.update(c.backend.Purge)
 }
 
 // Invalidate removes keys with passed predicate fn, i.e. fn(key) should be true to get evicted
 func (c *LruCache[V]) Invalidate(fn func(key string) bool) {
 	for _, k := range c.backend.Keys() { // Keys() returns copy of cache's key, safe to remove directly
 		if fn(k) {
-			c.backend.Remove(k)
+			c.Delete(k)
 		}
 	}
 }
 
 // Delete cache item by key
 func (c *LruCache[V]) Delete(key string) {
-	c.backend.Remove(key)
+	c.update(func() { c.backend.Remove(key) })
 }
 
 // Keys returns cache keys
@@ -159,7 +190,9 @@ func (c *LruCache[V]) Close() error {
 	return nil
 }
 
-// onBusEvent reacts on invalidation message triggered by event bus from another cache instance
+// onBusEvent reacts on invalidation message triggered by event bus from another cache instance. The removal of
+// a key is not published again: with OnEvicted handlers that reload it, two instances would invalidate each other
+// without end.
 func (c *LruCache[V]) onBusEvent(id, key string) {
 	if id == c.id { // prevent reaction on event from this cache
 		return
@@ -167,8 +200,8 @@ func (c *LruCache[V]) onBusEvent(id, key string) {
 	if c.relayFlush(key) {
 		return
 	}
-	if c.backend.Contains(key) {
-		c.backend.Remove(key)
+	for _, e := range c.collect(func() { c.backend.Remove(key) }) {
+		c.drop(e)
 	}
 }
 

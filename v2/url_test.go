@@ -62,6 +62,7 @@ func TestUrl_redisOptionsFromURL(t *testing.T) {
 		{"redis://127.0.0.1:12345?foo=bar&max_keys=abcd&db=19", false, redis.Options{Addr: "127.0.0.1:12345", DB: 19}},
 		{"redis://[::1]:12345?db=19", false, redis.Options{Addr: "[::1]:12345", DB: 19}},
 		{"redis://localhost?db=19", false, redis.Options{Addr: "localhost:", DB: 19}},
+		{"redis://localhost:1?db=19&read_timeout=", false, redis.Options{Addr: "localhost:1", DB: 19}},
 		{
 			"redis://127.0.0.1:12345?db=19&password=xyz&network=tcp4&dial_timeout=1s&read_timeout=2s&write_timeout=3m",
 			false, redis.Options{Addr: "127.0.0.1:12345", DB: 19, Password: "xyz", Network: "tcp4",
@@ -172,9 +173,45 @@ func TestUrl_NewBrokenQuery(t *testing.T) {
 	assert.Equal(t, "a;b", c.(*LruCache[string]).redisKeyPrefix)
 }
 
+func TestUrl_NewUnescapedHash(t *testing.T) {
+	for _, uri := range []string{
+		"mem://lru?max_keys=5#0&max_cache_size=10",
+		"redis://127.0.0.1:6379?db=1&max_keys=50#&redis_key_prefix=lcw:",
+		"redis://127.0.0.1:6379#?db=1",
+		"redis://127.0.0.1:6379?db=1&redis_key_prefix=#",
+		"nop://#a",
+	} {
+		t.Run(uri, func(t *testing.T) {
+			_, err := New[string](uri)
+			require.EqualError(t, err, "parse cache uri "+uri+": unescaped # in uri")
+		})
+	}
+
+	c, err := New[string]("mem://lru?max_keys=5&redis_key_prefix=a%23b")
+	require.NoError(t, err, "an escaped hash is a part of the value")
+	assert.Equal(t, "a#b", c.(*LruCache[string]).redisKeyPrefix)
+}
+
+func TestUrl_NewBadRedisTimeout(t *testing.T) {
+	for _, name := range []string{"dial_timeout", "read_timeout", "write_timeout"} {
+		t.Run(name, func(t *testing.T) {
+			uri := "redis://127.0.0.1:6379?db=1&" + name + "=30"
+			_, err := New[string](uri)
+			require.EqualError(t, err, "redis options from "+uri+": "+name+` query param 30: time: missing unit in duration "30"`)
+		})
+	}
+
+	_, err := New[string]("redis://127.0.0.1:6379?db=1&write_timeout=z&read_timeout=y&dial_timeout=x")
+	require.EqualError(t, err, `redis options from redis://127.0.0.1:6379?db=1&write_timeout=z&read_timeout=y&dial_timeout=x: `+
+		`dial_timeout query param x: time: invalid duration "x"
+read_timeout query param y: time: invalid duration "y"
+write_timeout query param z: time: invalid duration "z"`)
+}
+
 func TestUrl_NewErrorHidesPassword(t *testing.T) {
 	const noDB = `strconv.Atoi: parsing "": invalid syntax`
 	const semicolon = "invalid semicolon separator in query"
+	const hash = "unescaped # in uri"
 	const badKeys = `max_keys query param ten: strconv.Atoi: parsing "ten": invalid syntax`
 	tbl := []struct {
 		name, uri, err string
@@ -184,7 +221,12 @@ func TestUrl_NewErrorHidesPassword(t *testing.T) {
 		{"bad cache option", "redis://127.0.0.1:6379?password=secret&db=1&max_keys=-1",
 			"make redis for [hidden uri]: failed to set cache option: negative max keys"},
 		{"no db", "redis://127.0.0.1:6379?password=secret", "db from [hidden uri]: " + noDB},
-		{"hash in the password", "redis://127.0.0.1:6379?password=sec#ret&db=1", "db from [hidden uri]: " + noDB},
+		{"hash in the password", "redis://127.0.0.1:6379?password=sec#ret&db=1", "parse cache uri [hidden uri]: " + hash},
+		{"hash in the password after db", "redis://127.0.0.1:6379?db=1&password=sec#ret", "parse cache uri [hidden uri]: " + hash},
+		{"bad timeout", "redis://127.0.0.1:6379?db=1&password=secret&read_timeout=30",
+			`redis options from [hidden uri]: read_timeout query param 30: time: missing unit in duration "30"`},
+		{"two question marks, timeout", "redis://127.0.0.1:6379?db=1&read_timeout=1s?password=secret",
+			"redis options from [hidden uri]: invalid uri"},
 		{"semicolon before the parameter", "redis://127.0.0.1:6379?db=1;password=secret", "parse uri options [hidden uri]: " + semicolon},
 		{"semicolon in the password", "redis://127.0.0.1:6379?db=1&password=sec;ret", "parse uri options [hidden uri]: " + semicolon},
 		{"bad escape in the password", "redis://127.0.0.1:6379?db=1&password=sec%ret", "parse uri options [hidden uri]: invalid uri"},

@@ -75,7 +75,7 @@ func main() {
 - `nop://` - create Nop cache
 
 Options are separated by `&`. In a value, write `#` as `%23`, `%` as `%25`, `&` as `%26`, `+` as `%2B` and `;` as `%3B`.
-`New` returns an error for an unescaped `;` and for an invalid percent escape.
+`New` returns an error for an unescaped `#` or `;`, for an invalid percent escape and for a Redis timeout it can't parse.
 
 ## Scoped cache
 

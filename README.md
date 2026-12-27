@@ -177,7 +177,8 @@ go test -race ./... && (cd v2 && go test -race ./...)
   A v2 `ExpirableCache` needs a TTL of at least 100 nanoseconds otherwise.
 - Limits are inclusive: a key of exactly `MaxKeySize` bytes and a value of exactly `MaxValSize` bytes are cached,
   and a cache holds up to `MaxKeys` keys and `MaxCacheSize` bytes.
-- At `MaxKeys` or `MaxCacheSize`, `LruCache` evicts the least recently used entries. `ExpirableCache`, and
+- At `MaxKeys` or `MaxCacheSize`, `LruCache` evicts the least recently used entries. A value larger than the whole
+  `MaxCacheSize` is returned but not cached. `ExpirableCache`, and
   `RedisCache` at `MaxKeys`, do not cache the new value, which is still returned, until older entries expire or
   are removed; with `TTL(0)` they never expire. In the v1 `ExpirableCache`, expired entries count against
   `MaxKeys` until they are removed, usually by the purge that runs every TTL/2, so a full cache takes no new keys
@@ -190,6 +191,11 @@ go test -race ./... && (cd v2 && go test -race ./...)
   not per request or test.
 - `RedisCache` counts keys on the server before each write, so concurrent writers, including callers sharing
   one `RedisCache`, can push it past `MaxKeys`.
+- An `OnEvicted` handler of `LruCache` can load values into the same cache. Don't reload every evicted key in it: if each
+  reload evicts another entry, the handler calls itself until the process crashes with a stack overflow. In a test with a
+  stack limit of 64 MB, this took about 160,000 loads. If the loader of `a` calls the same cache, the handler can run
+  inside the load of `a`. It must not call `Get` for `a` then, or for any key whose load can wait for `a`. Either call
+  can block forever.
 - Negative limits (max options) rejected
 - Concurrent `Get` calls for the same missing key run the loader once, the rest wait for its result.
   A loader must not call `Get` for the same key on the same cache, it would wait for itself.

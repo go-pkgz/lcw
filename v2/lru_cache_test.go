@@ -118,6 +118,224 @@ func TestLruCache_LoadInOnEvicted(t *testing.T) {
 	assert.Equal(t, int64(10), c.Stat().Size)
 }
 
+// the handler ran inside the load that evicted the value, so a Get of the key being loaded waited for itself
+func TestLruCache_ReloadInOnEvicted(t *testing.T) {
+	o := NewOpts[string]()
+	tbl := []struct {
+		name    string
+		opt     Option[string]
+		keys    []string
+		evicted []string
+		left    []string
+	}{
+		{name: "no room for both, MaxCacheSize", opt: o.MaxCacheSize(10), keys: []string{"b", "a"},
+			evicted: []string{"b", "a", "b"}, left: []string{"a"}},
+		{name: "no room for both, MaxKeys", opt: o.MaxKeys(1), keys: []string{"b", "a"},
+			evicted: []string{"b", "a", "b"}, left: []string{"a"}},
+		{name: "no room for all, MaxKeys", opt: o.MaxKeys(2), keys: []string{"a", "b", "c"},
+			evicted: []string{"a", "b", "c", "a"}, left: []string{"b", "c"}},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			var c *LruCache[string]
+			var evicted []string
+			load := func(key string) {
+				v, err := c.Get(key, func() (string, error) { return "value " + key, nil })
+				assert.NoError(t, err)
+				assert.Equal(t, "value "+key, v)
+			}
+			c, err := NewLruCache(tt.opt, o.OnEvicted(func(key string, _ string) {
+				assert.Equal(t, int64(7*len(c.Keys())), c.Stat().Size)
+				evicted = append(evicted, key)
+				if len(evicted) < len(tt.evicted) { // reloading every time would never end
+					load(key)
+				}
+			}))
+			require.NoError(t, err)
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for _, key := range tt.keys {
+					load(key)
+				}
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("Get waits for itself")
+			}
+			assert.Equal(t, tt.evicted, evicted)
+			assert.Equal(t, tt.left, c.Keys())
+			assert.Equal(t, int64(7*len(tt.left)), c.Stat().Size)
+		})
+	}
+}
+
+func TestLruCache_ConcurrentReloadInOnEvicted(t *testing.T) {
+	o := NewOpts[string]()
+	var c *LruCache[string]
+	var calls atomic.Int32
+	load := func(key string) {
+		v, err := c.Get(key, func() (string, error) { return "value " + key, nil })
+		assert.NoError(t, err)
+		assert.Equal(t, "value "+key, v)
+	}
+	c, err := NewLruCache(o.MaxKeys(2), o.OnEvicted(func(key string, _ string) {
+		if calls.Add(1)%3 != 0 { // reloading every time would never end
+			load(key)
+		}
+	}))
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			i := i
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := 0; j < 500; j++ {
+					load(strconv.Itoa((i + j) % 5))
+				}
+			}()
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Get waits for itself")
+	}
+	assert.Len(t, c.Keys(), 2)
+	assert.Equal(t, int64(14), c.Stat().Size)
+}
+
+type sizeFunc func() int
+
+func (f sizeFunc) Size() int { return f() }
+
+// each handler ran inside a load and waited for the load the other one ran in, if the loaded keys were gone by then
+func TestLruCache_HandlersLoadKeysOfEachOther(t *testing.T) {
+	o := NewOpts[string]()
+	var c *LruCache[string]
+	load := func(key string) {
+		_, err := c.Get(key, func() (string, error) { return key, nil })
+		assert.NoError(t, err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	c, err := NewLruCache(o.MaxKeys(2), o.OnEvicted(func(key string, _ string) {
+		if key == "x" || key == "y" {
+			return
+		}
+		started <- struct{}{}
+		<-release
+		load(map[string]string{"a": "y", "b": "x"}[key])
+	}))
+	require.NoError(t, err)
+	load("a")
+	load("b")
+
+	done := make(chan struct{}, 2)
+	for _, key := range []string{"x", "y"} {
+		key := key
+		go func() {
+			load(key)
+			done <- struct{}{}
+		}()
+		<-started
+	}
+	c.Delete("x")
+	c.Delete("y")
+	close(release)
+	for i := 0; i < 2; i++ {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("handlers wait for each other")
+		}
+	}
+	assert.ElementsMatch(t, []string{"x", "y"}, c.Keys())
+}
+
+// two loads that ended together both saw the cache over MaxCacheSize, and each removed an entry
+func TestLruCache_ParallelLoadsEvictOneEntry(t *testing.T) {
+	o := NewOpts[sizeFunc]()
+	c, err := NewLruCache(o.MaxCacheSize(10))
+	require.NoError(t, err)
+	load := func(key string, size func() int) {
+		_, err := c.Get(key, func() (sizeFunc, error) { return sizeFunc(size), nil })
+		assert.NoError(t, err)
+	}
+	three := func() int { return 3 }
+	stored := false
+	load("a", func() int {
+		if stored { // called for the removal of a, before it is subtracted
+			stored = false
+			load("c", three)
+		}
+		return 8
+	})
+	stored = true
+	load("b", three)
+	load("c", three)
+	assert.ElementsMatch(t, []string{"b", "c"}, c.Keys())
+	assert.Equal(t, int64(6), c.Stat().Size)
+}
+
+func TestLruCache_SizeCallsCache(t *testing.T) {
+	o := NewOpts[sizeFunc]()
+	c, err := NewLruCache(o.MaxKeys(2), o.MaxCacheSize(100))
+	require.NoError(t, err)
+	size := 10
+	value := sizeFunc(func() int {
+		c.Delete("no such key") // waits if Size is called with the cache locked
+		return size
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, key := range []string{"a", "b", "c", "d"} {
+			_, err := c.Get(key, func() (sizeFunc, error) { return value, nil })
+			assert.NoError(t, err)
+		}
+		size = 20
+		c.Delete("c")
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Size called with the cache locked")
+	}
+	assert.Equal(t, []string{"d"}, c.Keys())
+	assert.Equal(t, int64(10), c.Stat().Size, "counted as stored")
+	assert.Equal(t, map[string]int64{"d": 10}, c.sizes)
+}
+
+func TestLruCache_ValueLargerThanMaxCacheSize(t *testing.T) {
+	o := NewOpts[string]()
+	c, err := NewLruCache(o.MaxCacheSize(10), o.OnEvicted(func(key string, _ string) {
+		t.Errorf("%s evicted", key)
+	}))
+	require.NoError(t, err)
+	for _, tt := range [][2]string{{"a", "12345"}, {"b", "1234"}, {"large", "12345678901"}} {
+		key, value := tt[0], tt[1]
+		v, e := c.Get(key, func() (string, error) { return value, nil })
+		require.NoError(t, e)
+		assert.Equal(t, value, v)
+	}
+	assert.ElementsMatch(t, []string{"a", "b"}, c.Keys())
+	assert.Equal(t, int64(9), c.Stat().Size)
+
+	c, err = NewLruCache(o.MaxCacheSize(10))
+	require.NoError(t, err)
+	_, err = c.Get("whole", func() (string, error) { return "1234567890", nil })
+	require.NoError(t, err)
+	assert.Equal(t, []string{"whole"}, c.Keys())
+}
+
 // a removal another cache asked for was published again, so two handlers that reload the key never stopped
 func TestLruCache_ReloadInOnEvictedWithBus(t *testing.T) {
 	ps := &mockPubSub{}

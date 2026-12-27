@@ -60,11 +60,11 @@ func NewExpirableCache(opts ...Option) (*ExpirableCache, error) {
 }
 
 func (c *ExpirableCache) onBackendEvicted(key string, value any) {
+	if size, ok := sizeOf(value); ok { // before the handler, which may load another value
+		c.currentSize.Add(-1 * int64(size))
+	}
 	if c.onEvicted != nil {
 		c.onEvicted(key, value)
-	}
-	if size, ok := sizeOf(value); ok {
-		c.currentSize.Add(-1 * int64(size))
 	}
 	// ignore the error on Publish as we don't have log inside the module and
 	// there is no other way to handle it: we publish the cache invalidation

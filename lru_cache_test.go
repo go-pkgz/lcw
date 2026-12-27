@@ -92,6 +92,29 @@ func TestLruCache_PurgeKeepsSizeOfLoadDuringCallbacks(t *testing.T) {
 	assert.Equal(t, int64(10), c.Stat().Size)
 }
 
+// the handler saw the size of the removed value still counted, so a value it loaded was evicted at once
+func TestLruCache_LoadInOnEvicted(t *testing.T) {
+	var c *LruCache
+	var evicted []string
+	c, err := NewLruCache(MaxCacheSize(10), OnEvicted(func(key string, _ any) {
+		evicted = append(evicted, key)
+		assert.Equal(t, int64(0), c.Stat().Size)
+		if key == "a" {
+			_, err := c.Get("b", func() (any, error) { return "abcdefghij", nil })
+			require.NoError(t, err)
+		}
+	}))
+	require.NoError(t, err)
+	_, err = c.Get("a", func() (any, error) { return "0123456789", nil })
+	require.NoError(t, err)
+
+	c.Delete("a")
+
+	assert.Equal(t, []string{"a"}, evicted)
+	assert.Equal(t, []string{"b"}, c.Keys())
+	assert.Equal(t, int64(10), c.Stat().Size)
+}
+
 func TestLruCache_MaxKeysWithBus(t *testing.T) {
 	ps := &mockPubSub{}
 

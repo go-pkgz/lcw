@@ -259,24 +259,39 @@ func TestLruCache_HandlersLoadKeysOfEachOther(t *testing.T) {
 func TestLruCache_ParallelLoadsEvictOneEntry(t *testing.T) {
 	c, err := NewLruCache(MaxCacheSize(10))
 	require.NoError(t, err)
-	load := func(key string, size func() int) {
-		_, err := c.Get(key, func() (any, error) { return sizeFunc(size), nil })
-		assert.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for _, prefix := range []string{"a", "b"} {
+		prefix := prefix
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 5000; i++ {
+				_, err := c.Get(prefix+strconv.Itoa(i), func() (any, error) { return "123", nil })
+				assert.NoError(t, err)
+			}
+		}()
 	}
-	three := func() int { return 3 }
-	stored := false
-	load("a", func() int {
-		if stored { // called for the removal of a, before it is subtracted
-			stored = false
-			load("c", three)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wg.Wait()
+	}()
+
+	maxSize := int64(0)
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
 		}
-		return 8
-	})
-	stored = true
-	load("b", three)
-	load("c", three)
-	assert.ElementsMatch(t, []string{"b", "c"}, c.Keys())
-	assert.Equal(t, int64(6), c.Stat().Size)
+		c.updateMu.Lock()
+		maxSize = max(maxSize, c.currentSize.Load())
+		c.updateMu.Unlock()
+	}
+	assert.LessOrEqual(t, maxSize, int64(10), "another load can see the cache over the limit")
+	assert.Len(t, c.Keys(), 3)
+	assert.Equal(t, int64(9), c.Stat().Size)
 }
 
 func TestLruCache_SizeCallsCache(t *testing.T) {

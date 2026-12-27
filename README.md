@@ -111,7 +111,7 @@ to that string, not to the id alone.
 
 Note that `RedisCache` in v2 stores string-based values only, so it can't back a `Scache[[]byte]`.
 In v1 `Scache` over `RedisCache` works, values come back as bytes. v1 `RedisCache` itself returns cached values
-as `string`; store strings, byte slices or numbers only.
+as `string`; store strings, named string types, byte slices or numbers only.
 
 ## Distributed invalidation
 

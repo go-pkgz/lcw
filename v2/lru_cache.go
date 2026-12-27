@@ -43,11 +43,11 @@ func NewLruCache[V any](opts ...Option[V]) (*LruCache[V], error) {
 
 func (c *LruCache[V]) init() error {
 	onEvicted := func(key string, value V) {
+		if size, ok := sizeOf(value); ok { // before the handler, which may load another value
+			c.currentSize.Add(-1 * int64(size))
+		}
 		if c.onEvicted != nil {
 			c.onEvicted(key, value)
-		}
-		if size, ok := sizeOf(value); ok {
-			c.currentSize.Add(-1 * int64(size))
 		}
 		_ = c.eventBus.Publish(c.id, key) // signal invalidation to other nodes
 	}

@@ -13,7 +13,8 @@ import (
 // NewRedisPubSub creates new RedisPubSub with given parameters.
 // Returns an error in case of problems with creating PubSub client for specified channel.
 func NewRedisPubSub(addr, channel string) (*RedisPubSub, error) {
-	client := redis.NewClient(&redis.Options{Addr: addr})
+	// RESP2, because with RESP3 go-redis before v9.20.1 drops a message if its first bytes arrive in two reads
+	client := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
 	pubSub := client.Subscribe(context.Background(), channel)
 	// wait for subscription to be created and ignore the message
 	if _, err := pubSub.Receive(context.Background()); err != nil {

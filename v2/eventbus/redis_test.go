@@ -3,6 +3,7 @@ package eventbus
 import (
 	"context"
 	"errors"
+	"io"
 	"math/rand"
 	"net"
 	"os"
@@ -85,4 +86,69 @@ func TestRedisPubSub_ConnectionLost(t *testing.T) {
 	}, 20*time.Second, 50*time.Millisecond, "no message after Redis came back")
 	assert.Equal(t, "id a$key", <-received)
 	require.NoError(t, bus.Close())
+}
+
+// go-redis dropped a RESP3 message if the connection had delivered only a part of its first bytes
+func TestRedisPubSub_MessageInPieces(t *testing.T) {
+	srv := miniredis.RunT(t)
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer proxy.Close()
+	go func() { // passes the replies of the server on in pieces of 12 bytes
+		for {
+			client, err := proxy.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", srv.Addr())
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+			go func() {
+				_, _ = io.Copy(server, client)
+				_ = server.Close()
+			}()
+			go func() {
+				defer client.Close()
+				buf := make([]byte, 12)
+				for {
+					n, err := server.Read(buf)
+					if err != nil {
+						return
+					}
+					if _, err := client.Write(buf[:n]); err != nil {
+						return
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}()
+		}
+	}()
+
+	received := make(chan string, 10)
+	subscribed := make(chan error, 1)
+	go func() { // waits for the first message, the one that confirms the subscription
+		bus, err := NewRedisPubSub(proxy.Addr().String(), "test")
+		if err == nil {
+			t.Cleanup(func() { _ = bus.Close() })
+			err = bus.Subscribe(func(fromID, key string) { received <- fromID + " " + key })
+		}
+		subscribed <- err
+	}()
+	select {
+	case err := <-subscribed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no confirmation of the subscription")
+	}
+	for _, key := range []string{"key1", "key2", "key3"} {
+		srv.Publish("test", "id$"+key)
+		select {
+		case msg := <-received:
+			assert.Equal(t, "id "+key, msg)
+		case <-time.After(2 * time.Second):
+			t.Errorf("no message for %s", key)
+		}
+	}
 }

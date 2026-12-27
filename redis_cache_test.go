@@ -27,7 +27,7 @@ func newTestRedisServer() *miniredis.Miniredis {
 	return mr
 }
 
-type fakeString string
+type fakeStruct struct{ v string } // go-redis can't marshal it
 
 func TestExpirableRedisCache(t *testing.T) {
 	server := newTestRedisServer()
@@ -134,6 +134,44 @@ func TestRedisCache(t *testing.T) {
 	assert.Nil(t, res)
 }
 
+type namedString string
+
+// marshaledString is stored the way its MarshalBinary writes it
+type marshaledString string
+
+func (s marshaledString) MarshalBinary() ([]byte, error) { return []byte("marshaled " + s), nil }
+
+// go-redis refused a named string type without MarshalBinary, so such values were never cached
+func TestRedisCache_NamedStringType(t *testing.T) {
+	for want, value := range map[string]any{
+		"value":           namedString("value"),
+		"marshaled value": marshaledString("value"),
+		"plain":           "plain",
+		"bytes":           []byte("bytes"),
+		"42":              42,
+	} {
+		t.Run(fmt.Sprintf("%T", value), func(t *testing.T) {
+			server := newTestRedisServer()
+			defer server.Close()
+			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			defer client.Close()
+			rc, err := NewRedisCache(client)
+			require.NoError(t, err)
+
+			loads := 0
+			load := func() (any, error) { loads++; return value, nil }
+			res, err := rc.Get("key", load)
+			require.NoError(t, err)
+			assert.Equal(t, value, res)
+			res, err = rc.Get("key", load)
+			require.NoError(t, err)
+			assert.Equal(t, want, res, "a cached value comes back as a string")
+			assert.Equal(t, 1, loads)
+			assert.Equal(t, int64(0), rc.Stat().Errors)
+		})
+	}
+}
+
 func TestRedisCacheErrors(t *testing.T) {
 	server := newTestRedisServer()
 	defer server.Close()
@@ -152,15 +190,15 @@ func TestRedisCacheErrors(t *testing.T) {
 	assert.Equal(t, int64(1), rc.Stat().Errors)
 
 	res, err = rc.Get("error-key-Z2", func() (any, error) {
-		return fakeString("error-result-Z2"), nil
+		return fakeStruct{"error-result-Z2"}, nil
 	})
 	assert.Error(t, err)
-	assert.Equal(t, fakeString("error-result-Z2"), res.(fakeString))
+	assert.Equal(t, fakeStruct{"error-result-Z2"}, res.(fakeStruct))
 	assert.Equal(t, int64(2), rc.Stat().Errors)
 
 	server.Close()
 	res, err = rc.Get("error-key-Z3", func() (any, error) {
-		return fakeString("error-result-Z3"), nil
+		return fakeStruct{"error-result-Z3"}, nil
 	})
 	assert.Error(t, err)
 	assert.Equal(t, "", res.(string))

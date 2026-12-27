@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -115,6 +116,130 @@ func TestLruCache_LoadInOnEvicted(t *testing.T) {
 	assert.Equal(t, int64(10), c.Stat().Size)
 }
 
+// a removal another cache asked for was published again, so two handlers that reload the key never stopped
+func TestLruCache_ReloadInOnEvictedWithBus(t *testing.T) {
+	ps := &mockPubSub{}
+	load := func() (any, error) { return "value", nil }
+	var evicted atomic.Int32
+	caches := make([]*LruCache, 2)
+	for i := range caches {
+		i := i
+		c, err := NewLruCache(EventBus(ps), OnEvicted(func(key string, _ any) {
+			if evicted.Add(1) < 10 {
+				_, err := caches[i].Get(key, load)
+				assert.NoError(t, err)
+			}
+		}))
+		require.NoError(t, err)
+		caches[i] = c
+		_, err = c.Get("key", load)
+		require.NoError(t, err)
+	}
+
+	caches[0].Delete("key")
+	ps.Wait()
+
+	assert.Equal(t, []string{"key"}, ps.CalledKeys())
+	assert.Equal(t, int32(2), evicted.Load())
+	assert.Equal(t, []string{"key"}, caches[0].Keys())
+	assert.Equal(t, []string{"key"}, caches[1].Keys())
+}
+
+func TestLruCache_DeleteInOnEvictedOfBusEventIsPublished(t *testing.T) {
+	ps := &mockPubSub{}
+	load := func() (any, error) { return "value", nil }
+	var c *LruCache
+	evicted := 0
+	c, err := NewLruCache(EventBus(ps), OnEvicted(func(key string, _ any) {
+		evicted++
+		if evicted > 1 {
+			return
+		}
+		_, err := c.Get(key, load)
+		assert.NoError(t, err)
+		c.Delete(key)
+	}))
+	require.NoError(t, err)
+	_, err = c.Get("key", load)
+	require.NoError(t, err)
+
+	c.onBusEvent("another cache", "key")
+	ps.Wait()
+
+	assert.Equal(t, 2, evicted)
+	assert.Equal(t, []string{"key"}, ps.CalledKeys(), "only the Delete is published")
+	assert.Empty(t, c.Keys())
+}
+
+func TestLruCache_ConcurrentDeletesAndBusEvents(t *testing.T) {
+	ps := &mockPubSub{}
+	var evicted atomic.Int32
+	c, err := NewLruCache(EventBus(ps), OnEvicted(func(string, any) { evicted.Add(1) }))
+	require.NoError(t, err)
+	var local []string
+	for i := 0; i < 200; i++ {
+		key := strconv.Itoa(i)
+		_, err = c.Get(key, func() (any, error) { return "value", nil })
+		require.NoError(t, err)
+		if i%2 == 0 {
+			local = append(local, key)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 800; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			key := strconv.Itoa(i % 200)
+			if i%2 == 0 {
+				c.Delete(key)
+				return
+			}
+			c.onBusEvent("another cache", key)
+		}(i)
+	}
+	wg.Wait()
+	ps.Wait()
+
+	assert.ElementsMatch(t, local, ps.CalledKeys(), "each local removal is published once, no other is")
+	assert.Equal(t, int32(200), evicted.Load())
+	assert.Equal(t, int64(0), c.Stat().Size)
+}
+
+func TestLruCache_LocalRemovalsArePublished(t *testing.T) {
+	tbl := []struct {
+		name      string
+		remove    func(t *testing.T, c *LruCache)
+		published []string
+	}{
+		{"purge", func(_ *testing.T, c *LruCache) { c.Purge() }, []string{"a", "b", "c"}},
+		{"invalidate", func(_ *testing.T, c *LruCache) {
+			c.Invalidate(func(key string) bool { return key != "b" })
+		}, []string{"a", "c"}},
+		{"max cache size", func(t *testing.T, c *LruCache) {
+			_, err := c.Get("d", func() (any, error) { return "0123456789", nil })
+			require.NoError(t, err)
+		}, []string{"a", "b"}},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			ps := &mockPubSub{}
+			c, err := NewLruCache(EventBus(ps), MaxCacheSize(15))
+			require.NoError(t, err)
+			for _, key := range []string{"a", "b", "c"} {
+				_, err = c.Get(key, func() (any, error) { return "value", nil })
+				require.NoError(t, err)
+			}
+
+			tt.remove(t, c)
+			ps.Wait()
+
+			assert.ElementsMatch(t, tt.published, ps.CalledKeys())
+		})
+	}
+}
+
 func TestLruCache_MaxKeysWithBus(t *testing.T) {
 	ps := &mockPubSub{}
 
@@ -176,8 +301,7 @@ func TestLruCache_MaxKeysWithBus(t *testing.T) {
 	// wait for onBusEvent goroutines to finish
 	ps.Wait()
 
-	// cache2 publishes its own event when it removes key-1 on the event from cache1
-	assert.Equal(t, 3, len(ps.CalledKeys()), "3 events, key-1 expired in cache1 and removed from cache2")
+	assert.Equal(t, 2, len(ps.CalledKeys()), "2 events, cache2 doesn't publish the removal of key-1 again")
 	assert.Equal(t, 0, lc2.backend.Len(), "cache2 removed key-1")
 }
 

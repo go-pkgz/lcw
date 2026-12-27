@@ -60,16 +60,20 @@ func NewExpirableCache(opts ...Option) (*ExpirableCache, error) {
 }
 
 func (c *ExpirableCache) onBackendEvicted(key string, value any) {
+	c.drop(key, value)
+	// ignore the error on Publish as we don't have log inside the module and
+	// there is no other way to handle it: we publish the cache invalidation
+	// and hope for the best
+	_ = c.eventBus.Publish(c.id, key)
+}
+
+func (c *ExpirableCache) drop(key string, value any) {
 	if size, ok := sizeOf(value); ok { // before the handler, which may load another value
 		c.currentSize.Add(-1 * int64(size))
 	}
 	if c.onEvicted != nil {
 		c.onEvicted(key, value)
 	}
-	// ignore the error on Publish as we don't have log inside the module and
-	// there is no other way to handle it: we publish the cache invalidation
-	// and hope for the best
-	_ = c.eventBus.Publish(c.id, key)
 }
 
 // Get gets value by key or load with fn if not found in cache
@@ -225,7 +229,9 @@ func (c *ExpirableCache) Close() error {
 	return nil
 }
 
-// onBusEvent reacts on invalidation message triggered by event bus from another cache instance
+// onBusEvent reacts on invalidation message triggered by event bus from another cache instance. The removal of
+// a key is not published again: with OnEvicted handlers that reload it, two instances would invalidate each other
+// without end.
 func (c *ExpirableCache) onBusEvent(id, key string) {
 	if id == c.id {
 		return
@@ -234,7 +240,7 @@ func (c *ExpirableCache) onBusEvent(id, key string) {
 		return
 	}
 	if value, ok := c.backend.Remove(key); ok {
-		c.onBackendEvicted(key, value)
+		c.drop(key, value)
 	}
 }
 

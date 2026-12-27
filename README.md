@@ -117,7 +117,8 @@ as `string`; store strings, named string types, byte slices or numbers only.
 
 With the `EventBus` option several `LruCache` or `ExpirableCache` instances, usually in different processes,
 remove the keys the others publish. An instance publishes only the keys it actually removes, so a `Delete` of a
-key it never cached reaches no other instance. `eventbus.NewRedisPubSub(addr, channel)` provides such a bus over
+key it never cached reaches no other instance. `LruCache` and v1 `ExpirableCache` do not publish a key again if they
+removed it because another instance had published it. `eventbus.NewRedisPubSub(addr, channel)` provides such a bus over
 Redis pub/sub, and another implementation of the `eventbus.PubSub` interface can be used instead. Its `Publish`
 must not wait for the subscribers to handle the message, as a v2 `ExpirableCache` publishes while it holds the
 lock of its backend.

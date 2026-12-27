@@ -151,10 +151,9 @@ func TestExpirableCacheWithBus(t *testing.T) {
 	require.Eventually(t, func() bool {
 		lc1.backend.DeleteExpired()
 		ps.Wait() // wait for onBusEvent goroutines to finish
-		return lc1.Stat().Keys == 0 && lc2.Stat().Keys == 0 && len(ps.CalledKeys()) >= 6
+		return lc1.Stat().Keys == 0 && lc2.Stat().Keys == 0 && len(ps.CalledKeys()) >= 5
 	}, 5*time.Second, 10*time.Millisecond, "all keys should expire, key-1 removed from cache2")
-	// five expiries in cache1, and cache2 publishes once more when it removes key-1
-	assert.Equal(t, 6, len(ps.CalledKeys()), "6 events, key-1 expired %+v", ps.CalledKeys())
+	assert.Equal(t, 5, len(ps.CalledKeys()), "5 expiries in cache1, cache2 doesn't publish key-1 again %+v", ps.CalledKeys())
 }
 
 func TestExpirableCache_ConcurrentAdmission(t *testing.T) {
@@ -614,6 +613,36 @@ func TestExpirableCache_LoadInOnEvicted(t *testing.T) {
 
 	assert.Equal(t, []string{"b"}, c.Keys())
 	assert.Equal(t, int64(10), c.Stat().Size)
+}
+
+// a removal another cache asked for was published again, so two handlers that reload the key never stopped
+func TestExpirableCache_ReloadInOnEvictedWithBus(t *testing.T) {
+	ps := &mockPubSub{}
+	load := func() (any, error) { return "value", nil }
+	var evicted atomic.Int32
+	caches := make([]*ExpirableCache, 2)
+	for i := range caches {
+		i := i
+		c, err := NewExpirableCache(EventBus(ps), OnEvicted(func(key string, _ any) {
+			if evicted.Add(1) < 10 {
+				_, err := caches[i].Get(key, load)
+				assert.NoError(t, err)
+			}
+		}))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		caches[i] = c
+		_, err = c.Get("key", load)
+		require.NoError(t, err)
+	}
+
+	caches[0].Delete("key")
+	ps.Wait()
+
+	assert.Equal(t, []string{"key"}, ps.CalledKeys())
+	assert.Equal(t, int32(2), evicted.Load())
+	assert.Equal(t, []string{"key"}, caches[0].Keys())
+	assert.Equal(t, []string{"key"}, caches[1].Keys())
 }
 
 // zero TTL expired every entry as it was stored

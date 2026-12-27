@@ -114,8 +114,8 @@ func (o *WorkerOptions[V]) TTL(ttl time.Duration) Option[V] {
 }
 
 // OnEvicted sets callback on invalidation event.
-// The callback runs outside the cache lock for LruCache, but ExpirableCache calls it while its
-// backend lock is held, so with ExpirableCache the handler must not call back into the same cache.
+// LruCache calls it with no lock held and after the load that evicted the value, but ExpirableCache calls it while
+// its backend lock is held, so with ExpirableCache the handler must not call back into the same cache.
 func (o *WorkerOptions[V]) OnEvicted(fn func(key string, value V)) Option[V] {
 	return func(o *Workers[V]) error {
 		o.onEvicted = fn

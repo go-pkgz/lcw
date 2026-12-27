@@ -23,6 +23,7 @@ type LruCache struct {
 	loads       loadGroup
 	updateMu    sync.Mutex // held while the backend changes, so each change collects only its own entries in evicted
 	evicted     []evictedEntry
+	sizes       map[string]int64 // as counted by store for the cached keys, guarded by updateMu
 }
 
 type evictedEntry struct {
@@ -38,7 +39,8 @@ func NewLruCache(opts ...Option) (*LruCache, error) {
 			maxValueSize: 0,
 			eventBus:     &eventbus.NopPubSub{},
 		},
-		id: uuid.New().String(),
+		id:    uuid.New().String(),
+		sizes: map[string]int64{},
 	}
 	if err := res.applyOptions(opts); err != nil {
 		return nil, err
@@ -50,6 +52,8 @@ func NewLruCache(opts ...Option) (*LruCache, error) {
 
 func (c *LruCache) init() error {
 	onEvicted := func(key any, value any) { // runs inside the backend call that removed the entry, under updateMu
+		c.currentSize.Add(-c.sizes[key.(string)]) // Size of the value could call back into the cache
+		delete(c.sizes, key.(string))
 		c.evicted = append(c.evicted, evictedEntry{key: key.(string), value: value})
 	}
 
@@ -79,47 +83,56 @@ func (c *LruCache) Get(key string, fn func() (any, error)) (data any, err error)
 
 	// concurrent callers for the same key wait for the first load instead of loading on their own,
 	// otherwise each of them would add the value and count its size again
-	return c.loads.do(key, func() (any, error) {
+	var evicted []evictedEntry
+	data, err = c.loads.do(key, func() (any, error) {
 		if v, ok := c.backend.Get(key); ok { // filled by the load we were waiting for
 			c.hits.Add(1)
 			return v, nil
 		}
 
-		data, err := fn()
-		if err != nil {
+		loaded, e := fn()
+		if e != nil {
 			c.errors.Add(1)
-			return data, err
+			return loaded, e
 		}
 		c.misses.Add(1)
 
-		c.store(key, data)
-		return data, nil
+		evicted = c.store(key, loaded)
+		return loaded, nil
+	})
+	c.report(evicted) // once the load of the key is over, as OnEvicted may load it again
+	return data, err
+}
+
+// store adds data to the backend if the limits allow it, and removes the oldest entries while the cache is over MaxCacheSize.
+// It returns the removed entries for the caller to report.
+func (c *LruCache) store(key string, data any) []evictedEntry {
+	if !c.fits(key, data) {
+		return nil
+	}
+	size, sized := sizeOf(data)
+	return c.collect(func() {
+		c.backend.Add(key, data)
+		if !sized {
+			return
+		}
+		c.sizes[key] = int64(size)
+		c.currentSize.Add(int64(size))
+		for c.maxCacheSize > 0 && c.currentSize.Load() > c.maxCacheSize {
+			if _, _, ok := c.backend.RemoveOldest(); !ok { // nothing left to evict
+				break
+			}
+		}
 	})
 }
 
-// store adds data to the backend if the limits allow it, and removes the oldest entries while the cache is over MaxCacheSize
-func (c *LruCache) store(key string, data any) {
-	if !c.fits(key, data) {
-		return
-	}
-	c.update(func() { c.backend.Add(key, data) })
-
-	size, ok := sizeOf(data)
-	if !ok {
-		return
-	}
-	c.currentSize.Add(int64(size))
-	for c.maxCacheSize > 0 && c.currentSize.Load() > c.maxCacheSize {
-		var removed bool
-		c.update(func() { _, _, removed = c.backend.RemoveOldest() })
-		if !removed { // nothing left to evict
-			break
-		}
-	}
+// update runs fn, a change of the backend, and reports the entries it removed
+func (c *LruCache) update(fn func()) {
+	c.report(c.collect(fn))
 }
 
-func (c *LruCache) update(fn func()) {
-	for _, e := range c.collect(fn) {
+func (c *LruCache) report(evicted []evictedEntry) {
+	for _, e := range evicted {
 		c.drop(e)
 		_ = c.eventBus.Publish(c.id, e.key) // signal invalidation to other nodes
 	}
@@ -137,9 +150,6 @@ func (c *LruCache) collect(fn func()) []evictedEntry {
 }
 
 func (c *LruCache) drop(e evictedEntry) {
-	if size, ok := sizeOf(e.value); ok { // before the handler, which may load another value
-		c.currentSize.Add(-1 * int64(size))
-	}
 	if c.onEvicted != nil {
 		c.onEvicted(e.key, e.value)
 	}

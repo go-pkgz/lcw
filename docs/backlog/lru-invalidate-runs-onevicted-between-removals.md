@@ -12,5 +12,4 @@ stale data. 6d2c6af fixed this order for v1 `ExpirableCache`
 same problem in `Scache.flush`.
 
 Fix: call the predicate for all the keys first, outside `updateMu`, then remove all the matches in one `update` call.
-That makes `Invalidate` count the entries not yet reported, as in `batch-removal-counts-unreported-entries.md`.
 Surfaced in the review of PR #72.

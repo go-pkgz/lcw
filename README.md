@@ -190,6 +190,11 @@ go test -race ./... && (cd v2 && go test -race ./...)
   not per request or test.
 - `RedisCache` counts keys on the server before each write, so concurrent writers, including callers sharing
   one `RedisCache`, can push it past `MaxKeys`.
+- An `OnEvicted` handler of `LruCache` can load values into the same cache. Don't reload every evicted key in it: if each
+  reload evicts another entry, the handler calls itself until the process crashes with a stack overflow. In a test with a
+  stack limit of 64 MB, this took about 160,000 loads. If the loader of `a` calls the same cache, the handler can run
+  inside the load of `a`. It must not call `Get` for `a` then, or for any key whose load can wait for `a`. Either call
+  can block forever.
 - Negative limits (max options) rejected
 - Concurrent `Get` calls for the same missing key run the loader once, the rest wait for its result.
   A loader must not call `Get` for the same key on the same cache, it would wait for itself.

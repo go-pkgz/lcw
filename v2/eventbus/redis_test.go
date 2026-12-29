@@ -2,6 +2,7 @@ package eventbus
 
 import (
 	"context"
+	"errors"
 	"io"
 	"math/rand"
 	"net"
@@ -67,7 +68,7 @@ func TestRedisPubSub_ConnectionLost(t *testing.T) {
 	bus.client.Options().Dialer = func(ctx context.Context, network, address string) (net.Conn, error) {
 		dials.Add(1)
 		if !ready.Load() {
-			return nil, &net.OpError{Op: "dial", Net: network, Err: os.ErrDeadlineExceeded}
+			return nil, errors.New("connection refused")
 		}
 		return dial(ctx, network, address)
 	}
@@ -88,43 +89,42 @@ func TestRedisPubSub_ConnectionLost(t *testing.T) {
 	require.NoError(t, bus.Close())
 }
 
-// timeoutConn fails the given number of reads as a connection does when nothing arrives in time
-type timeoutConn struct {
+// deadlineConn records the read deadlines set on the connection
+type deadlineConn struct {
 	net.Conn
-	timeouts *atomic.Int32
+	deadlines chan time.Time
 }
 
-func (c timeoutConn) Read(b []byte) (int, error) {
-	if c.timeouts.Add(-1) >= 0 {
-		return 0, &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
-	}
-	return c.Conn.Read(b)
+func (c deadlineConn) SetReadDeadline(t time.Time) error {
+	c.deadlines <- t
+	return c.Conn.SetReadDeadline(t)
 }
 
-func TestRedisPubSub_NoPauseAfterReadTimeout(t *testing.T) {
+// go-redis drops the part of a message it has read when a read deadline passes
+func TestRedisPubSub_ReadWithoutDeadline(t *testing.T) {
 	srv := miniredis.RunT(t)
-	var timeouts atomic.Int32
+	deadlines := make(chan time.Time, 100)
 	client := redis.NewClient(&redis.Options{Addr: srv.Addr(), Protocol: 2,
 		Dialer: func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-			return timeoutConn{Conn: conn, timeouts: &timeouts}, err
+			return deadlineConn{Conn: conn, deadlines: deadlines}, err
 		}})
 	pubSub := client.Subscribe(context.Background(), "test")
 	_, err := pubSub.Receive(context.Background())
 	require.NoError(t, err)
-	bus := &RedisPubSub{client: client, pubSub: pubSub, channel: "test", done: make(chan struct{})}
-	defer func() { assert.NoError(t, bus.Close()) }()
-
-	timeouts.Store(200) // 20 seconds with a pause after each
-	received := make(chan string, 1)
-	require.NoError(t, bus.Subscribe(func(fromID, key string) { received <- fromID + " " + key }))
-	srv.Publish("test", "id$key")
-	select {
-	case msg := <-received:
-		assert.Equal(t, "id key", msg)
-	case <-time.After(5 * time.Second):
-		t.Fatal("no message after the read timeouts")
+	for len(deadlines) > 0 {
+		<-deadlines
 	}
+
+	bus := &RedisPubSub{client: client, pubSub: pubSub, channel: "test", done: make(chan struct{})}
+	require.NoError(t, bus.Subscribe(func(string, string) {}))
+	select {
+	case deadline := <-deadlines:
+		assert.Zero(t, deadline)
+	case <-time.After(5 * time.Second):
+		t.Error("the bus does not read")
+	}
+	require.NoError(t, bus.Close())
 }
 
 // go-redis dropped a RESP3 message if the connection had delivered only a part of its first bytes

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -45,6 +46,10 @@ func (m *RedisPubSub) Subscribe(fn func(fromID, key string)) error {
 			}
 			msg, err := pubsub.ReceiveTimeout(context.Background(), time.Second*10)
 			if err != nil {
+				var opErr *net.OpError
+				if errors.As(err, &opErr) && opErr.Op == "read" && opErr.Timeout() {
+					continue // no message for 10 seconds, the connection is fine
+				}
 				// with redis unreachable every read dials it and fails at once, the pause limits the dials
 				select {
 				case <-done:

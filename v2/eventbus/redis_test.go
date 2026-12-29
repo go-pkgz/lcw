@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -85,6 +86,44 @@ func TestRedisPubSub_ConnectionLost(t *testing.T) {
 		return bus.Publish("id", "a$key") == nil && len(received) > 0
 	}, 20*time.Second, 50*time.Millisecond, "no message after Redis came back")
 	assert.Equal(t, "id a$key", <-received)
+	require.NoError(t, bus.Close())
+}
+
+// deadlineConn records the read deadlines set on the connection
+type deadlineConn struct {
+	net.Conn
+	deadlines chan time.Time
+}
+
+func (c deadlineConn) SetReadDeadline(t time.Time) error {
+	c.deadlines <- t
+	return c.Conn.SetReadDeadline(t)
+}
+
+// go-redis drops the part of a message it has read when a read deadline passes
+func TestRedisPubSub_ReadWithoutDeadline(t *testing.T) {
+	srv := miniredis.RunT(t)
+	deadlines := make(chan time.Time, 100)
+	client := redis.NewClient(&redis.Options{Addr: srv.Addr(), Protocol: 2,
+		Dialer: func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+			return deadlineConn{Conn: conn, deadlines: deadlines}, err
+		}})
+	pubSub := client.Subscribe(context.Background(), "test")
+	_, err := pubSub.Receive(context.Background())
+	require.NoError(t, err)
+	for len(deadlines) > 0 {
+		<-deadlines
+	}
+
+	bus := &RedisPubSub{client: client, pubSub: pubSub, channel: "test", done: make(chan struct{})}
+	require.NoError(t, bus.Subscribe(func(string, string) {}))
+	select {
+	case deadline := <-deadlines:
+		assert.Zero(t, deadline)
+	case <-time.After(5 * time.Second):
+		t.Error("the bus does not read")
+	}
 	require.NoError(t, bus.Close())
 }
 

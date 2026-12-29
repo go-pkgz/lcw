@@ -43,7 +43,7 @@ func (m *RedisPubSub) Subscribe(fn func(fromID, key string)) error {
 				return
 			default:
 			}
-			msg, err := pubsub.ReceiveTimeout(context.Background(), time.Second*10)
+			msg, err := pubsub.Receive(context.Background())
 			if err != nil {
 				// with redis unreachable every read dials it and fails at once, the pause limits the dials
 				select {

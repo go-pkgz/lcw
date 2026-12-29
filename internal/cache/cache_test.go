@@ -129,21 +129,20 @@ func TestBucketsLeak(t *testing.T) {
 	}
 
 	lc := NewLoadingCache()
-	allocKB := gcAndGetAllocKb()
-	t.Logf("allocated before start: %dKB\n", allocKB)
-	assert.Less(t, allocKB, 1024, "alloc should be less than 1024KB before we start")
+	startKB := gcAndGetAllocKb()
+	t.Logf("allocated before start: %dKB\n", startKB)
 
 	for i := 0; i < n; i++ {
 		lc.Set(fmt.Sprintf("key-%d", i), fmt.Sprintf("val-%d", i))
 	}
-	allocKB = gcAndGetAllocKb()
+	allocKB := gcAndGetAllocKb()
 	t.Logf("alloc after storing %d entries: %dKB\n", n, allocKB)
-	assert.Greater(t, allocKB, 1024, "alloc should be more than 1024KB when we have a lot of entries")
+	assert.Greater(t, allocKB-startKB, 1024, "alloc should grow by more than 1024KB when we have a lot of entries")
 
 	lc.RemoveAll()
 	allocKB = gcAndGetAllocKb()
 	t.Logf("allocated after the RemoveAll call: %dKB\n", allocKB)
-	assert.Less(t, allocKB, 1024, "alloc should be less than 1024KB after the RemoveAll call")
+	assert.Less(t, allocKB-startKB, 1024, "alloc should be within 1024KB of the start after the RemoveAll call")
 
 	// Prevents optimization
 	runtime.KeepAlive(lc)

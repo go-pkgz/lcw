@@ -203,7 +203,8 @@ go test -race ./... && (cd v2 && go test -race ./...)
 - An `OnEvicted` handler has to be safe for concurrent calls. For the entries a `Scache` removes after a reconnect, and
   for a value it does not keep because its key was published during the load, the handler runs in the background with
   no lock held, and the key may be loaded again by then. `Close` of a v2 `ExpirableCache` waits for these calls,
-  `Close` of the other caches does not.
+  `Close` of the other caches does not. What the handler needs, such as the reader of a channel it sends to, has to stay
+  available until `Close` of the v2 `ExpirableCache` has returned, even after a `Purge`. Otherwise it can block forever.
 - Negative limits (max options) rejected
 - Concurrent `Get` calls for the same missing key run the loader once, the rest wait for its result.
   A loader must not call `Get` for the same key on the same cache, it would wait for itself.

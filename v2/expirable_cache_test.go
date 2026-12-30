@@ -558,6 +558,49 @@ func TestExpirableCache_CloseDuringDelete(t *testing.T) {
 	assert.Equal(t, 0, c.Stat().Keys)
 }
 
+func TestExpirableCache_CloseWaitsForOnEvictedOfMissedEvents(t *testing.T) {
+	ps := &mockPubSub{}
+	o := NewOpts[string]()
+	var calls atomic.Int32
+	release := make(chan struct{})
+	var unblock sync.Once
+	defer unblock.Do(func() { close(release) })
+	lc, err := NewExpirableCache(o.TTL(time.Hour), o.EventBus(ps), o.OnEvicted(func(string, string) {
+		<-release
+		calls.Add(1)
+	}))
+	require.NoError(t, err)
+	c := NewScache[string](lc)
+	load := func(id string) {
+		_, err := c.Get(NewKey("site").ID(id), func() (string, error) { return "v", nil })
+		require.NoError(t, err)
+	}
+	load("one")
+	load("two")
+	require.NoError(t, ps.Publish("", ""))
+	ps.Wait()
+
+	closed, loaded := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(closed)
+		assert.NoError(t, lc.Close())
+		assert.Equal(t, int32(2), calls.Load())
+	}()
+	require.Never(t, func() bool { return isClosed(closed) }, 50*time.Millisecond, 5*time.Millisecond, "Close did not wait")
+	go func() {
+		defer close(loaded)
+		load("three")
+	}()
+	waitClosed(t, loaded, "Close holds a lock while it waits")
+	unblock.Do(func() { close(release) })
+	waitClosed(t, closed, "Close did not return")
+
+	require.NoError(t, ps.Publish("", ""))
+	ps.Wait()
+	assert.Equal(t, 1, lc.Stat().Keys, "a closed cache calls no handlers")
+	assert.Equal(t, int32(2), calls.Load())
+}
+
 // Close reset the size of a load counted during its eviction callback
 func TestExpirableCache_CloseKeepsSizeOfLoadInFlight(t *testing.T) {
 	o := NewOpts[*heldValue]()

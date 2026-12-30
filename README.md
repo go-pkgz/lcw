@@ -120,7 +120,7 @@ as `string`; store strings, named string types, byte slices or numbers only.
 
 With the `EventBus` option several `LruCache` or `ExpirableCache` instances, usually in different processes,
 remove the keys the others publish. An instance publishes only the keys it actually removes, so a `Delete` of a
-key it never cached reaches no other instance. `LruCache` and v1 `ExpirableCache` do not publish a key again if they
+key it does not hold reaches no other instance. `LruCache` and v1 `ExpirableCache` do not publish a key again if they
 removed it because another instance had published it. `eventbus.NewRedisPubSub(addr, channel)` provides such a bus over
 Redis pub/sub, and another implementation of the `eventbus.PubSub` interface can be used instead. Its `Publish`
 must not wait for the subscribers to handle the message, as a v2 `ExpirableCache` publishes while it holds the
@@ -149,12 +149,16 @@ defer cache.Close()
 - `Close` of a v2 `ExpirableCache` removes its entries without publishing them, so the other instances keep theirs.
 - A `Scache` over such a cache publishes each `Flush` as one event, and the `Scache` of each other instance removes
   its matching keys, also when the flushing instance holds none of them. Values loaded while the event arrives are
-  not kept, as with a local `Flush`. Make one `Scache` per cache: the event reaches the one made last. An instance
-  of an older lcw version takes the event as one more key to remove and keeps its own entries until they are
-  removed or expire.
+  not kept, as with a local `Flush`. A value is not kept either if another instance publishes its key while it is
+  loading. Make one `Scache` per cache: the events reach the one made last. An instance of an older lcw version takes
+  the `Flush` event as one more key to remove and keeps its own entries until they are removed or expire.
 - Redis pub/sub keeps no messages, so an instance that is disconnected while another publishes misses those
-  removals. An `ExpirableCache` drops what it missed when the entries expire, an `LruCache` keeps them until they
-  are evicted or removed.
+  removals. Without a `Scache`, an `ExpirableCache` drops what it missed when the entries expire, and an `LruCache`
+  keeps them until they are evicted or removed. Both keep a value that is loading at the reconnect as well, although
+  it may be old. A `Scache` over either of them removes all its entries each time `RedisPubSub` reconnects, does not
+  keep the values that are loading at that moment, and publishes none of these removals. `RedisPubSub` sends no
+  pings, so this also happens each time a proxy closes an idle connection. Another implementation of
+  `eventbus.PubSub` can request the same by calling the subscribed func with an empty `fromID` and an empty key.
 
 ## Development
 
@@ -196,6 +200,10 @@ go test -race ./... && (cd v2 && go test -race ./...)
   stack limit of 64 MB, this took about 160,000 loads. If the loader of `a` calls the same cache, the handler can run
   inside the load of `a`. It must not call `Get` for `a` then, or for any key whose load can wait for `a`. Either call
   can block forever.
+- An `OnEvicted` handler has to be safe for concurrent calls. For the entries a `Scache` removes after a reconnect, and
+  for a value it does not keep because its key was published during the load, the handler runs in the background with
+  no lock held, and the key may be loaded again by then. `Close` of a v2 `ExpirableCache` waits for these calls,
+  `Close` of the other caches does not.
 - Negative limits (max options) rejected
 - Concurrent `Get` calls for the same missing key run the loader once, the rest wait for its result.
   A loader must not call `Get` for the same key on the same cache, it would wait for itself.

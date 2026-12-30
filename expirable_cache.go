@@ -236,12 +236,38 @@ func (c *ExpirableCache) onBusEvent(id, key string) {
 	if id == c.id {
 		return
 	}
-	if c.relayFlush(key) {
+	if c.relayFlush(id, key) {
 		return
 	}
 	if value, ok := c.backend.Remove(key); ok {
 		c.drop(key, value)
 	}
+}
+
+// dropStale removes the keys and does not publish them. It does not wait for OnEvicted, as the bus and Get of Scache
+// call it, and the handler may wait for either of them.
+func (c *ExpirableCache) dropStale(keys ...string) {
+	var removed []evictedEntry
+	c.storeMu.Lock()
+	for _, key := range keys {
+		value, ok := c.backend.Remove(key)
+		if !ok {
+			continue
+		}
+		if size, sized := sizeOf(value); sized {
+			c.currentSize.Add(-1 * int64(size))
+		}
+		removed = append(removed, evictedEntry{key: key, value: value})
+	}
+	c.storeMu.Unlock()
+	if c.onEvicted == nil {
+		return
+	}
+	go func() {
+		for _, e := range removed {
+			c.onEvicted(e.key, e.value)
+		}
+	}()
 }
 
 // publishFlush sends a Scache Flush event to the other instances

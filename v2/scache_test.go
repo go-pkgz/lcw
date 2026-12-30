@@ -278,6 +278,134 @@ func TestScache_FlushReachesOtherInstances(t *testing.T) {
 	}
 }
 
+func eachBusCache(t *testing.T, test func(t *testing.T, makeCache func(opts ...Option[[]byte]) (LoadingCache[[]byte], error))) {
+	t.Run("LruCache", func(t *testing.T) {
+		test(t, func(opts ...Option[[]byte]) (LoadingCache[[]byte], error) { return NewLruCache(opts...) })
+	})
+	t.Run("ExpirableCache", func(t *testing.T) {
+		test(t, func(opts ...Option[[]byte]) (LoadingCache[[]byte], error) {
+			return NewExpirableCache(append(opts, NewOpts[[]byte]().TTL(time.Hour))...)
+		})
+	})
+}
+
+func TestScache_MissedEvents(t *testing.T) {
+	o := NewOpts[[]byte]()
+	eachBusCache(t, func(t *testing.T, makeCache func(opts ...Option[[]byte]) (LoadingCache[[]byte], error)) {
+		ps := &mockPubSub{}
+		evicted, release := make(chan string, 10), make(chan struct{})
+		lc, err := makeCache(o.EventBus(ps), o.OnEvicted(func(key string, _ []byte) {
+			evicted <- key
+			<-release
+		}))
+		require.NoError(t, err)
+		defer lc.Close()
+		var unblock sync.Once
+		defer unblock.Do(func() { close(release) })
+		c := NewScache[[]byte](lc)
+		load := func(key Key, val string) string {
+			res, err := c.Get(key, func() ([]byte, error) { return []byte(val), nil })
+			require.NoError(t, err)
+			return string(res)
+		}
+		one, two, loading := NewKey("site").ID("one"), NewKey("site2").ID("two").Scopes("s"), NewKey("site").ID("three")
+		load(one, "old")
+		load(two, "old")
+		started, finish, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			res, err := c.Get(loading, func() ([]byte, error) {
+				close(started)
+				<-finish
+				return []byte("during"), nil
+			})
+			assert.NoError(t, err)
+			assert.Equal(t, []byte("during"), res, "the caller gets what it loaded")
+		}()
+		waitClosed(t, started, "the load did not start")
+
+		require.NoError(t, ps.Publish("", ""))
+		ps.Wait()
+		assert.Equal(t, 0, lc.Stat().Keys)
+		assert.Equal(t, int64(0), lc.Stat().Size)
+		assert.Equal(t, "new", load(one, "new"))
+		close(finish)
+		waitClosed(t, done, "Get waits for OnEvicted")
+		assert.Equal(t, "new", load(loading, "new"), "a value that was loading is not kept")
+		assert.Equal(t, "new", load(one, "newer"), "a value loaded after the reconnect stays")
+
+		unblock.Do(func() { close(release) })
+		keys := make([]string, 0, 3)
+		for len(keys) < 3 {
+			select {
+			case key := <-evicted:
+				keys = append(keys, key)
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "no OnEvicted call", "got %v", keys)
+			}
+		}
+		assert.ElementsMatch(t, []string{one.String(), two.String(), loading.String()}, keys)
+		assert.Equal(t, []string{""}, ps.CalledKeys(), "the removals are not published")
+	})
+}
+
+func TestScache_KeyEventDuringLoad(t *testing.T) {
+	o := NewOpts[[]byte]()
+	eachBusCache(t, func(t *testing.T, makeCache func(opts ...Option[[]byte]) (LoadingCache[[]byte], error)) {
+		ps := &mockPubSub{}
+		lc, err := makeCache(o.EventBus(ps))
+		require.NoError(t, err)
+		defer lc.Close()
+		c := NewScache[[]byte](lc)
+		key, other := NewKey("site").ID("key"), NewKey("site").ID("other")
+		load := func(key Key, val string, during func()) string {
+			res, err := c.Get(key, func() ([]byte, error) {
+				during()
+				return []byte(val), nil
+			})
+			require.NoError(t, err)
+			return string(res)
+		}
+		publishKey := func() {
+			require.NoError(t, ps.Publish("another instance", key.String()))
+			ps.Wait()
+		}
+
+		assert.Equal(t, "old", load(key, "old", publishKey), "the caller gets what it loaded")
+		assert.Equal(t, "new", load(key, "new", func() {}), "the value is not kept")
+		lc.Delete(key.String())
+		assert.Equal(t, "first", load(other, "first", publishKey))
+		assert.Equal(t, "first", load(other, "second", func() {}), "an event for another key does not matter")
+		assert.Equal(t, 3, len(ps.CalledKeys()), "only Delete publishes: %v", ps.CalledKeys())
+	})
+}
+
+func TestScache_MissedEventsWithoutScache(t *testing.T) {
+	o := NewOpts[string]()
+	ps := &mockPubSub{}
+	lru, err := NewLruCache(o.EventBus(ps))
+	require.NoError(t, err)
+	expirable, err := NewExpirableCache(o.EventBus(ps), o.TTL(time.Hour))
+	require.NoError(t, err)
+	defer expirable.Close()
+	for _, c := range []LoadingCache[string]{lru, expirable} {
+		for _, key := range []string{"", "key"} {
+			_, err = c.Get(key, func() (string, error) { return "val", nil })
+			require.NoError(t, err)
+		}
+	}
+
+	require.NoError(t, ps.Publish("", ""))
+	ps.Wait()
+	assert.ElementsMatch(t, []string{"", "key"}, lru.Keys())
+	assert.ElementsMatch(t, []string{"", "key"}, expirable.Keys())
+	assert.Equal(t, []string{""}, ps.CalledKeys())
+
+	lru.Delete("key")
+	ps.Wait()
+	assert.Equal(t, []string{""}, expirable.Keys(), "a removal still reaches the other instance")
+}
+
 func TestScache_FlushEmptyScopeReachesOtherInstances(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[[]byte]()

@@ -16,10 +16,12 @@ type Scache struct {
 	loads map[*scacheLoad]struct{} // loads in progress, for Flush to mark
 }
 
-// scacheLoad is a load in progress; flushed is set by a Flush matching its key while the load runs
+// scacheLoad is a load in progress; flushed is set by a Flush matching its key while the load runs, and missed when
+// the event bus reports then that events may have been missed
 type scacheLoad struct {
 	key     string
 	flushed bool
+	missed  bool
 }
 
 // NewScache creates Scache on top of LoadingCache.
@@ -37,6 +39,7 @@ func NewScache(lc LoadingCache) *Scache {
 type flushPublisher interface {
 	setFlushHandler(fn func(event string))
 	publishFlush(event string)
+	removeUnpublished(key string)
 }
 
 // Get retrieves a key from underlying backend.
@@ -96,6 +99,14 @@ const flushScoped = "scoped"
 
 // onFlushEvent applies a Flush made by another instance, from the event its Flush published
 func (m *Scache) onFlushEvent(event string) {
+	if event == "" { // the cache missed events and removes all its keys next
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for ld := range m.loads {
+			ld.missed = true
+		}
+		return
+	}
 	key, err := parseKey(strings.TrimPrefix(event, flushPrefix))
 	if err != nil {
 		return
@@ -158,7 +169,8 @@ func (m *Scache) startLoad(key string) *scacheLoad {
 	return ld
 }
 
-// endLoad forgets a load once the backend has stored its value, and removes the value if a Flush marked it.
+// endLoad forgets a load once the backend has stored its value, and removes the value if it may be old. Only the
+// removal for a Flush is published, as missed events say nothing about the copies of the other instances.
 // ld is nil when the value came from the cache or from another caller's load.
 func (m *Scache) endLoad(ld *scacheLoad) {
 	if ld == nil {
@@ -166,10 +178,12 @@ func (m *Scache) endLoad(ld *scacheLoad) {
 	}
 	m.mu.Lock()
 	delete(m.loads, ld)
-	flushed := ld.flushed
+	flushed, missed := ld.flushed, ld.missed
 	m.mu.Unlock()
 	if flushed {
 		m.lc.Delete(ld.key)
+	} else if missed {
+		m.lc.(flushPublisher).removeUnpublished(ld.key)
 	}
 }
 

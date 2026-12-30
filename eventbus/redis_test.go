@@ -83,8 +83,9 @@ func TestRedisPubSub_ConnectionLost(t *testing.T) {
 	require.NoError(t, srv.StartAddr(addr))
 	ready.Store(true)
 	require.Eventually(t, func() bool {
-		return bus.Publish("id", "a$key") == nil && len(received) > 0
+		return bus.Publish("id", "a$key") == nil && len(received) > 1
 	}, 20*time.Second, 50*time.Millisecond, "no message after Redis came back")
+	assert.Equal(t, " ", <-received, "told first that messages may have been missed")
 	assert.Equal(t, "id a$key", <-received)
 	require.NoError(t, bus.Close())
 }

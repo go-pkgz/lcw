@@ -82,6 +82,18 @@ func (f *flushRelay) relayFlush(key string) bool {
 	return true
 }
 
+// missedEvents reports whether a bus event says that others may have been missed. The handler gets it as an empty
+// event before the cache removes its keys, as a value still loading may be old too.
+func (f *flushRelay) missedEvents(id, key string) bool {
+	if id != "" || key != "" {
+		return false
+	}
+	if fn := f.handler.Load(); fn != nil {
+		(*fn)("")
+	}
+	return true
+}
+
 // counters hold the hits, misses and errors of a cache. The caches embed CacheStat, but don't count in its fields:
 // a 64-bit atomic operation on them panics on 32-bit platforms, where they are not always 8-byte aligned, and the
 // fields can't be read without a race. Stat reports the counters.

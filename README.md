@@ -120,7 +120,7 @@ as `string`; store strings, named string types, byte slices or numbers only.
 
 With the `EventBus` option several `LruCache` or `ExpirableCache` instances, usually in different processes,
 remove the keys the others publish. An instance publishes only the keys it actually removes, so a `Delete` of a
-key it never cached reaches no other instance. `LruCache` and v1 `ExpirableCache` do not publish a key again if they
+key it does not hold reaches no other instance. `LruCache` and v1 `ExpirableCache` do not publish a key again if they
 removed it because another instance had published it. `eventbus.NewRedisPubSub(addr, channel)` provides such a bus over
 Redis pub/sub, and another implementation of the `eventbus.PubSub` interface can be used instead. Its `Publish`
 must not wait for the subscribers to handle the message, as a v2 `ExpirableCache` publishes while it holds the
@@ -153,8 +153,9 @@ defer cache.Close()
   of an older lcw version takes the event as one more key to remove and keeps its own entries until they are
   removed or expire.
 - Redis pub/sub keeps no messages, so an instance that is disconnected while another publishes misses those
-  removals. An `ExpirableCache` drops what it missed when the entries expire, an `LruCache` keeps them until they
-  are evicted or removed.
+  removals and keeps the old values. Once `RedisPubSub` is connected again, the cache removes all its entries and
+  publishes none of them. Until it loads a key again, a `Delete` of that key does not reach the other instances,
+  while a `Flush` of a `Scache` does. A bus of your own can ask for the same with an empty `fromID` and an empty key.
 
 ## Development
 

@@ -239,6 +239,19 @@ func (c *ExpirableCache) onBusEvent(id, key string) {
 	if c.relayFlush(key) {
 		return
 	}
+	if c.missedEvents(id, key) {
+		c.storeMu.Lock()
+		removed := c.backend.RemoveAll()
+		c.storeMu.Unlock()
+		for k, value := range removed {
+			c.drop(k, value)
+		}
+		return
+	}
+	c.removeUnpublished(key)
+}
+
+func (c *ExpirableCache) removeUnpublished(key string) {
 	if value, ok := c.backend.Remove(key); ok {
 		c.drop(key, value)
 	}

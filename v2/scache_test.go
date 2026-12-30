@@ -278,6 +278,69 @@ func TestScache_FlushReachesOtherInstances(t *testing.T) {
 	}
 }
 
+func TestScache_MissedEvents(t *testing.T) {
+	o := NewOpts[[]byte]()
+	makeCaches := map[string]func(opts ...Option[[]byte]) (LoadingCache[[]byte], error){
+		"LruCache": func(opts ...Option[[]byte]) (LoadingCache[[]byte], error) { return NewLruCache(opts...) },
+		"ExpirableCache": func(opts ...Option[[]byte]) (LoadingCache[[]byte], error) {
+			return NewExpirableCache(append(opts, o.TTL(time.Hour))...)
+		},
+	}
+	for name, makeCache := range makeCaches {
+		t.Run(name, func(t *testing.T) {
+			ps := &mockPubSub{}
+			var evicted []string
+			lc, err := makeCache(o.EventBus(ps), o.OnEvicted(func(key string, _ []byte) { evicted = append(evicted, key) }))
+			require.NoError(t, err)
+			defer lc.Close()
+			c := NewScache[[]byte](lc)
+			load := func(key Key, val string) string {
+				res, err := c.Get(key, func() ([]byte, error) { return []byte(val), nil })
+				require.NoError(t, err)
+				return string(res)
+			}
+			one, two := NewKey("site").ID("one"), NewKey("site2").ID("two").Scopes("s")
+			loading, flushed := NewKey("site").ID("three"), NewKey("site3").ID("four")
+			load(one, "old")
+			load(two, "old")
+			started, release := make(chan struct{}), map[string]chan struct{}{}
+			done := make(chan string)
+			for _, key := range []Key{loading, flushed} {
+				wait := make(chan struct{})
+				release[key.String()] = wait
+				go func() {
+					res, err := c.Get(key, func() ([]byte, error) {
+						started <- struct{}{}
+						<-wait
+						return []byte("during"), nil
+					})
+					assert.NoError(t, err)
+					done <- string(res)
+				}()
+				<-started
+			}
+
+			require.NoError(t, ps.Publish("", ""))
+			ps.Wait()
+			assert.Empty(t, lc.Keys())
+			assert.ElementsMatch(t, []string{one.String(), two.String()}, evicted)
+
+			close(release[loading.String()])
+			assert.Equal(t, "during", <-done, "the caller gets what it loaded")
+			assert.Equal(t, []string{""}, ps.CalledKeys(), "the removals are not published")
+			assert.Equal(t, "new", load(loading, "new"), "a value that was loading is not kept")
+			lc.Delete(loading.String())
+			assert.Equal(t, []string{"", loading.String()}, ps.CalledKeys(), "later removals are published")
+
+			c.Flush(Flusher("site3"))
+			close(release[flushed.String()])
+			assert.Equal(t, "during", <-done)
+			assert.Empty(t, lc.Keys())
+			assert.Equal(t, flushed.String(), ps.CalledKeys()[len(ps.CalledKeys())-1], "a removal for a Flush is published")
+		})
+	}
+}
+
 func TestScache_FlushEmptyScopeReachesOtherInstances(t *testing.T) {
 	ps := &mockPubSub{}
 	o := NewOpts[[]byte]()

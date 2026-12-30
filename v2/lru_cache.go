@@ -213,7 +213,20 @@ func (c *LruCache[V]) onBusEvent(id, key string) {
 	if c.relayFlush(key) {
 		return
 	}
-	for _, e := range c.collect(func() { c.backend.Remove(key) }) {
+	if c.missedEvents(id, key) {
+		c.unpublished(c.backend.Purge)
+		return
+	}
+	c.removeUnpublished(key)
+}
+
+func (c *LruCache[V]) removeUnpublished(key string) {
+	c.unpublished(func() { c.backend.Remove(key) })
+}
+
+// unpublished runs fn, a change of the backend, and keeps the entries it removed off the event bus
+func (c *LruCache[V]) unpublished(fn func()) {
+	for _, e := range c.collect(fn) {
 		c.drop(e)
 	}
 }

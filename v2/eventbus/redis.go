@@ -33,7 +33,9 @@ type RedisPubSub struct {
 	done chan struct{}
 }
 
-// Subscribe calls provided function on subscription channel provided on new RedisPubSub instance creation.
+// Subscribe calls provided function on subscription channel provided on new RedisPubSub instance creation,
+// and with an empty fromID and key once it has subscribed again after a lost connection, as Redis does not keep
+// what was published meanwhile.
 // Should not be called more than once. Spawns a goroutine and does not return an error.
 func (m *RedisPubSub) Subscribe(fn func(fromID, key string)) error {
 	go func(done <-chan struct{}, pubsub *redis.PubSub) {
@@ -54,9 +56,12 @@ func (m *RedisPubSub) Subscribe(fn func(fromID, key string)) error {
 				continue
 			}
 
-			if msg, ok := msg.(*redis.Message); ok {
+			switch msg := msg.(type) {
+			case *redis.Message:
 				fromID, key, _ := strings.Cut(msg.Payload, "$")
 				fn(fromID, key)
+			case *redis.Subscription: // NewRedisPubSub took the first one, any other follows a lost connection
+				fn("", "")
 			}
 		}
 	}(m.done, m.pubSub)

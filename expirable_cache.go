@@ -244,8 +244,9 @@ func (c *ExpirableCache) onBusEvent(id, key string) {
 	}
 }
 
-// removeUnpublished removes the keys and does not publish them. It calls OnEvicted once all of them are gone.
-func (c *ExpirableCache) removeUnpublished(keys ...string) {
+// dropStale removes the keys and does not publish them. It does not wait for OnEvicted, as the bus and Get of Scache
+// call it, and the handler may wait for either of them.
+func (c *ExpirableCache) dropStale(keys ...string) {
 	var removed []evictedEntry
 	c.storeMu.Lock()
 	for _, key := range keys {
@@ -262,9 +263,11 @@ func (c *ExpirableCache) removeUnpublished(keys ...string) {
 	if c.onEvicted == nil {
 		return
 	}
-	for _, e := range removed {
-		c.onEvicted(e.key, e.value)
-	}
+	go func() {
+		for _, e := range removed {
+			c.onEvicted(e.key, e.value)
+		}
+	}()
 }
 
 // publishFlush sends a Scache Flush event to the other instances

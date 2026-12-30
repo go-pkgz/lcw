@@ -278,62 +278,106 @@ func TestScache_FlushReachesOtherInstances(t *testing.T) {
 	}
 }
 
+func eachBusCache(t *testing.T, test func(t *testing.T, makeCache func(opts ...Option[[]byte]) (LoadingCache[[]byte], error))) {
+	t.Run("LruCache", func(t *testing.T) {
+		test(t, func(opts ...Option[[]byte]) (LoadingCache[[]byte], error) { return NewLruCache(opts...) })
+	})
+	t.Run("ExpirableCache", func(t *testing.T) {
+		test(t, func(opts ...Option[[]byte]) (LoadingCache[[]byte], error) {
+			return NewExpirableCache(append(opts, NewOpts[[]byte]().TTL(time.Hour))...)
+		})
+	})
+}
+
 func TestScache_MissedEvents(t *testing.T) {
 	o := NewOpts[[]byte]()
-	makeCaches := map[string]func(opts ...Option[[]byte]) (LoadingCache[[]byte], error){
-		"LruCache": func(opts ...Option[[]byte]) (LoadingCache[[]byte], error) { return NewLruCache(opts...) },
-		"ExpirableCache": func(opts ...Option[[]byte]) (LoadingCache[[]byte], error) {
-			return NewExpirableCache(append(opts, o.TTL(time.Hour))...)
-		},
-	}
-	for name, makeCache := range makeCaches {
-		t.Run(name, func(t *testing.T) {
-			ps := &mockPubSub{}
-			evicted, release := make(chan string, 10), make(chan struct{})
-			lc, err := makeCache(o.EventBus(ps), o.OnEvicted(func(key string, _ []byte) {
-				evicted <- key
-				<-release
-			}))
+	eachBusCache(t, func(t *testing.T, makeCache func(opts ...Option[[]byte]) (LoadingCache[[]byte], error)) {
+		ps := &mockPubSub{}
+		evicted, release := make(chan string, 10), make(chan struct{})
+		lc, err := makeCache(o.EventBus(ps), o.OnEvicted(func(key string, _ []byte) {
+			evicted <- key
+			<-release
+		}))
+		require.NoError(t, err)
+		defer lc.Close()
+		var unblock sync.Once
+		defer unblock.Do(func() { close(release) })
+		c := NewScache[[]byte](lc)
+		load := func(key Key, val string) string {
+			res, err := c.Get(key, func() ([]byte, error) { return []byte(val), nil })
 			require.NoError(t, err)
-			defer lc.Close()
-			c := NewScache[[]byte](lc)
-			load := func(key Key, val string) string {
-				res, err := c.Get(key, func() ([]byte, error) { return []byte(val), nil })
-				require.NoError(t, err)
-				return string(res)
+			return string(res)
+		}
+		one, two, loading := NewKey("site").ID("one"), NewKey("site2").ID("two").Scopes("s"), NewKey("site").ID("three")
+		load(one, "old")
+		load(two, "old")
+		started, finish, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			res, err := c.Get(loading, func() ([]byte, error) {
+				close(started)
+				<-finish
+				return []byte("during"), nil
+			})
+			assert.NoError(t, err)
+			assert.Equal(t, []byte("during"), res, "the caller gets what it loaded")
+		}()
+		waitClosed(t, started, "the load did not start")
+
+		require.NoError(t, ps.Publish("", ""))
+		ps.Wait()
+		assert.Equal(t, 0, lc.Stat().Keys)
+		assert.Equal(t, int64(0), lc.Stat().Size)
+		assert.Equal(t, "new", load(one, "new"))
+		close(finish)
+		waitClosed(t, done, "Get waits for OnEvicted")
+		assert.Equal(t, "new", load(loading, "new"), "a value that was loading is not kept")
+		assert.Equal(t, "new", load(one, "newer"), "a value loaded after the reconnect stays")
+
+		unblock.Do(func() { close(release) })
+		keys := make([]string, 0, 3)
+		for len(keys) < 3 {
+			select {
+			case key := <-evicted:
+				keys = append(keys, key)
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "no OnEvicted call", "got %v", keys)
 			}
-			one, two, loading := NewKey("site").ID("one"), NewKey("site2").ID("two").Scopes("s"), NewKey("site").ID("three")
-			load(one, "old")
-			load(two, "old")
-			started, finish, done := make(chan struct{}), make(chan struct{}), make(chan string)
-			go func() {
-				res, err := c.Get(loading, func() ([]byte, error) {
-					close(started)
-					<-finish
-					return []byte("during"), nil
-				})
-				assert.NoError(t, err)
-				done <- string(res)
-			}()
-			<-started
+		}
+		assert.ElementsMatch(t, []string{one.String(), two.String(), loading.String()}, keys)
+		assert.Equal(t, []string{""}, ps.CalledKeys(), "the removals are not published")
+	})
+}
 
-			require.NoError(t, ps.Publish("", ""))
-			ps.Wait() // the bus does not wait for OnEvicted, which blocks until release
-			first := <-evicted
-			require.Eventually(t, func() bool { return lc.Stat().Keys == 0 && lc.Stat().Size == 0 }, time.Second,
-				time.Millisecond, "OnEvicted runs with the cache unlocked, after all entries are removed")
-			assert.Equal(t, "new", load(one, "new"), "loads do not wait for OnEvicted")
-			close(release)
-			assert.ElementsMatch(t, []string{one.String(), two.String()}, []string{first, <-evicted})
+func TestScache_KeyEventDuringLoad(t *testing.T) {
+	o := NewOpts[[]byte]()
+	eachBusCache(t, func(t *testing.T, makeCache func(opts ...Option[[]byte]) (LoadingCache[[]byte], error)) {
+		ps := &mockPubSub{}
+		lc, err := makeCache(o.EventBus(ps))
+		require.NoError(t, err)
+		defer lc.Close()
+		c := NewScache[[]byte](lc)
+		key, other := NewKey("site").ID("key"), NewKey("site").ID("other")
+		load := func(key Key, val string, during func()) string {
+			res, err := c.Get(key, func() ([]byte, error) {
+				during()
+				return []byte(val), nil
+			})
+			require.NoError(t, err)
+			return string(res)
+		}
+		publishKey := func() {
+			require.NoError(t, ps.Publish("another instance", key.String()))
+			ps.Wait()
+		}
 
-			close(finish)
-			assert.Equal(t, loading.String(), <-evicted, "a value that was loading is not kept")
-			assert.Equal(t, "during", <-done, "the caller gets what it loaded")
-			assert.Equal(t, "new", load(loading, "new"))
-			assert.Equal(t, "new", load(one, "newer"), "a value loaded after the reconnect stays")
-			assert.Equal(t, []string{""}, ps.CalledKeys(), "the removals are not published")
-		})
-	}
+		assert.Equal(t, "old", load(key, "old", publishKey), "the caller gets what it loaded")
+		assert.Equal(t, "new", load(key, "new", func() {}), "the value is not kept")
+		lc.Delete(key.String())
+		assert.Equal(t, "first", load(other, "first", publishKey))
+		assert.Equal(t, "first", load(other, "second", func() {}), "an event for another key does not matter")
+		assert.Equal(t, 3, len(ps.CalledKeys()), "only Delete publishes: %v", ps.CalledKeys())
+	})
 }
 
 func TestScache_MissedEventsWithoutScache(t *testing.T) {

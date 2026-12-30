@@ -116,6 +116,7 @@ func RedisKeyPrefix(prefix string) Option {
 
 // OnEvicted sets callback on invalidation event.
 // The callback runs outside the cache lock, so it may call back into the same cache.
+// It has to be safe for concurrent calls, and its key may be loaded again by the time it runs.
 func OnEvicted(fn func(key string, value any)) Option {
 	return func(o *options) error {
 		o.onEvicted = fn

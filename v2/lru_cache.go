@@ -213,19 +213,24 @@ func (c *LruCache[V]) onBusEvent(id, key string) {
 	if c.relayFlush(id, key) {
 		return
 	}
-	c.removeUnpublished(key)
+	for _, e := range c.collect(func() { c.backend.Remove(key) }) {
+		c.drop(e)
+	}
 }
 
-// removeUnpublished removes the keys and does not publish them
-func (c *LruCache[V]) removeUnpublished(keys ...string) {
+// dropStale removes the keys and does not publish them. It does not wait for OnEvicted, as the bus and Get of Scache
+// call it, and the handler may wait for either of them.
+func (c *LruCache[V]) dropStale(keys ...string) {
 	evicted := c.collect(func() {
 		for _, key := range keys {
 			c.backend.Remove(key)
 		}
 	})
-	for _, e := range evicted {
-		c.drop(e)
-	}
+	go func() {
+		for _, e := range evicted {
+			c.drop(e)
+		}
+	}()
 }
 
 // publishFlush sends a Scache Flush event to the other instances

@@ -153,9 +153,12 @@ defer cache.Close()
   of an older lcw version takes the event as one more key to remove and keeps its own entries until they are
   removed or expire.
 - Redis pub/sub keeps no messages, so an instance that is disconnected while another publishes misses those
-  removals and keeps the old values. Once `RedisPubSub` is connected again, the cache removes all its entries and
-  publishes none of them. Until it loads a key again, a `Delete` of that key does not reach the other instances,
-  while a `Flush` of a `Scache` does. A bus of your own can ask for the same with an empty `fromID` and an empty key.
+  removals. Without a `Scache`, an `ExpirableCache` drops what it missed when the entries expire, and an `LruCache`
+  keeps them until they are evicted or removed. A `Scache` over either of them removes all its entries each time
+  `RedisPubSub` reconnects, does not keep the values that are loading at that moment, and publishes none of these
+  removals. `RedisPubSub` sends no pings, so this also happens each time a proxy closes an idle connection. Another
+  implementation of `eventbus.PubSub` can request the same by calling the subscribed func with an empty `fromID` and
+  an empty key.
 
 ## Development
 

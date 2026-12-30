@@ -23,9 +23,9 @@ type ExpirableCache[V any] struct {
 	backend     *expirable.LRU[string, V]
 	loads       loadGroup[V]
 	storeMu     sync.Mutex
-	closed      atomic.Bool            // set by Close, evictions reported after it are not published on the event bus
-	keepLocal   atomic.Bool            // set by unpublished, evictions reported meanwhile are not published on the event bus
-	storing     atomic.Pointer[string] // key whose expired entry store is removing, keeps the callback from publishing it
+	closed      atomic.Bool                     // set by Close, evictions reported after it are not published on the event bus
+	storing     atomic.Pointer[string]          // key whose expired entry store is removing, keeps the callback from publishing it
+	unpublished atomic.Pointer[evictedEntry[V]] // key removeUnpublished is removing, the callback only sets its value
 }
 
 // minExpirableTTL is the shortest TTL the backend takes. It removes expired entries every 1/100 of the TTL, and
@@ -57,17 +57,22 @@ func NewExpirableCache[V any](opts ...Option[V]) (*ExpirableCache[V], error) {
 	}
 
 	res.backend = expirable.NewLRU[string, V](res.maxKeys, func(key string, value V) {
+		if e := res.unpublished.Load(); e != nil && e.key == key {
+			e.value = value
+			res.unpublished.Store(nil)
+			return
+		}
 		// read before OnEvicted: Close sets the flag without the backend lock, and a Close that starts while the
 		// handler runs must not stop this removal from being published. The callbacks of Close's own purge read true
-		unpublished := res.closed.Load() || res.keepLocal.Load()
+		closed := res.closed.Load()
 		if res.onEvicted != nil {
 			res.onEvicted(key, value)
 		}
 		if size, ok := sizeOf(value); ok {
 			res.currentSize.Add(-1 * int64(size))
 		}
-		if unpublished {
-			return // the entries are dropped locally, other instances keep their copies
+		if closed {
+			return // a closed cache drops its entries locally, other instances keep their copies
 		}
 		if k := res.storing.Load(); k != nil && *k == key && res.storing.CompareAndSwap(k, nil) {
 			return // the expired entry store removes, see there
@@ -176,11 +181,6 @@ func (c *ExpirableCache[V]) Peek(key string) (V, bool) {
 func (c *ExpirableCache[V]) Purge() {
 	c.storeMu.Lock()
 	defer c.storeMu.Unlock()
-	c.purge()
-}
-
-// purge is called under storeMu
-func (c *ExpirableCache[V]) purge() {
 	c.backend.Purge()
 	c.currentSize.Store(0)
 }
@@ -222,27 +222,35 @@ func (c *ExpirableCache[V]) onBusEvent(id, key string) {
 	if id == c.id {
 		return
 	}
-	if c.relayFlush(key) {
-		return
-	}
-	if c.missedEvents(id, key) {
-		c.unpublished(c.purge)
+	if c.relayFlush(id, key) {
 		return
 	}
 	c.backend.Remove(key)
 }
 
-func (c *ExpirableCache[V]) removeUnpublished(key string) {
-	c.unpublished(func() { c.backend.Remove(key) })
-}
-
-// unpublished runs fn, a change of the backend, and keeps the entries it removes off the event bus
-func (c *ExpirableCache[V]) unpublished(fn func()) {
+// removeUnpublished removes the keys and does not publish them. It calls OnEvicted after the locks are released.
+func (c *ExpirableCache[V]) removeUnpublished(keys ...string) {
+	var removed []evictedEntry[V]
 	c.storeMu.Lock()
-	defer c.storeMu.Unlock()
-	c.keepLocal.Store(true)
-	defer c.keepLocal.Store(false)
-	fn()
+	for _, key := range keys {
+		e := &evictedEntry[V]{key: key}
+		c.unpublished.Store(e)
+		c.backend.Remove(key)
+		if c.unpublished.CompareAndSwap(e, nil) { // the callback did not run, the key is not there
+			continue
+		}
+		if size, ok := sizeOf(e.value); ok {
+			c.currentSize.Add(-1 * int64(size))
+		}
+		removed = append(removed, *e)
+	}
+	c.storeMu.Unlock()
+	if c.onEvicted == nil {
+		return
+	}
+	for _, e := range removed {
+		c.onEvicted(e.key, e.value)
+	}
 }
 
 // publishFlush sends a Scache Flush event to the other instances, unless the cache is closed

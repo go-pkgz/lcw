@@ -17,7 +17,7 @@ type Scache struct {
 }
 
 // scacheLoad is a load in progress; flushed is set by a Flush matching its key while the load runs, and missed when
-// the event bus reports then that events may have been missed
+// the event bus reports during the load that events may have been missed
 type scacheLoad struct {
 	key     string
 	flushed bool
@@ -39,7 +39,7 @@ func NewScache(lc LoadingCache) *Scache {
 type flushPublisher interface {
 	setFlushHandler(fn func(event string))
 	publishFlush(event string)
-	removeUnpublished(key string)
+	removeUnpublished(keys ...string)
 }
 
 // Get retrieves a key from underlying backend.
@@ -97,14 +97,17 @@ func (m *Scache) Flush(req FlusherRequest) {
 // flushScoped is the id of a Flush event for the keys of some scopes, the id is empty for a whole partition
 const flushScoped = "scoped"
 
-// onFlushEvent applies a Flush made by another instance, from the event its Flush published
+// onFlushEvent applies a Flush made by another instance, from the event its Flush published.
+// An empty event means that others may have been missed, and removes all entries.
 func (m *Scache) onFlushEvent(event string) {
-	if event == "" { // the cache missed events and removes all its keys next
+	if event == "" {
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		for ld := range m.loads {
 			ld.missed = true
 		}
+		m.mu.Unlock()
+		// not here, as the bus would wait for all the OnEvicted calls before it delivers the next event
+		go func() { m.lc.(flushPublisher).removeUnpublished(m.lc.Keys()...) }()
 		return
 	}
 	key, err := parseKey(strings.TrimPrefix(event, flushPrefix))

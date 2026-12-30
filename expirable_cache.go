@@ -236,24 +236,34 @@ func (c *ExpirableCache) onBusEvent(id, key string) {
 	if id == c.id {
 		return
 	}
-	if c.relayFlush(key) {
+	if c.relayFlush(id, key) {
 		return
 	}
-	if c.missedEvents(id, key) {
-		c.storeMu.Lock()
-		removed := c.backend.RemoveAll()
-		c.storeMu.Unlock()
-		for k, value := range removed {
-			c.drop(k, value)
-		}
-		return
-	}
-	c.removeUnpublished(key)
-}
-
-func (c *ExpirableCache) removeUnpublished(key string) {
 	if value, ok := c.backend.Remove(key); ok {
 		c.drop(key, value)
+	}
+}
+
+// removeUnpublished removes the keys and does not publish them. It calls OnEvicted once all of them are gone.
+func (c *ExpirableCache) removeUnpublished(keys ...string) {
+	var removed []evictedEntry
+	c.storeMu.Lock()
+	for _, key := range keys {
+		value, ok := c.backend.Remove(key)
+		if !ok {
+			continue
+		}
+		if size, sized := sizeOf(value); sized {
+			c.currentSize.Add(-1 * int64(size))
+		}
+		removed = append(removed, evictedEntry{key: key, value: value})
+	}
+	c.storeMu.Unlock()
+	if c.onEvicted == nil {
+		return
+	}
+	for _, e := range removed {
+		c.onEvicted(e.key, e.value)
 	}
 }
 

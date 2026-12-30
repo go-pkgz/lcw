@@ -289,8 +289,11 @@ func TestScache_MissedEvents(t *testing.T) {
 	for name, makeCache := range makeCaches {
 		t.Run(name, func(t *testing.T) {
 			ps := &mockPubSub{}
-			var evicted []string
-			lc, err := makeCache(o.EventBus(ps), o.OnEvicted(func(key string, _ []byte) { evicted = append(evicted, key) }))
+			evicted, release := make(chan string, 10), make(chan struct{})
+			lc, err := makeCache(o.EventBus(ps), o.OnEvicted(func(key string, _ []byte) {
+				evicted <- key
+				<-release
+			}))
 			require.NoError(t, err)
 			defer lc.Close()
 			c := NewScache[[]byte](lc)
@@ -299,46 +302,64 @@ func TestScache_MissedEvents(t *testing.T) {
 				require.NoError(t, err)
 				return string(res)
 			}
-			one, two := NewKey("site").ID("one"), NewKey("site2").ID("two").Scopes("s")
-			loading, flushed := NewKey("site").ID("three"), NewKey("site3").ID("four")
+			one, two, loading := NewKey("site").ID("one"), NewKey("site2").ID("two").Scopes("s"), NewKey("site").ID("three")
 			load(one, "old")
 			load(two, "old")
-			started, release := make(chan struct{}), map[string]chan struct{}{}
-			done := make(chan string)
-			for _, key := range []Key{loading, flushed} {
-				wait := make(chan struct{})
-				release[key.String()] = wait
-				go func() {
-					res, err := c.Get(key, func() ([]byte, error) {
-						started <- struct{}{}
-						<-wait
-						return []byte("during"), nil
-					})
-					assert.NoError(t, err)
-					done <- string(res)
-				}()
-				<-started
-			}
+			started, finish, done := make(chan struct{}), make(chan struct{}), make(chan string)
+			go func() {
+				res, err := c.Get(loading, func() ([]byte, error) {
+					close(started)
+					<-finish
+					return []byte("during"), nil
+				})
+				assert.NoError(t, err)
+				done <- string(res)
+			}()
+			<-started
 
 			require.NoError(t, ps.Publish("", ""))
-			ps.Wait()
-			assert.Empty(t, lc.Keys())
-			assert.ElementsMatch(t, []string{one.String(), two.String()}, evicted)
+			ps.Wait() // the bus does not wait for OnEvicted, which blocks until release
+			first := <-evicted
+			require.Eventually(t, func() bool { return lc.Stat().Keys == 0 && lc.Stat().Size == 0 }, time.Second,
+				time.Millisecond, "OnEvicted runs with the cache unlocked, after all entries are removed")
+			assert.Equal(t, "new", load(one, "new"), "loads do not wait for OnEvicted")
+			close(release)
+			assert.ElementsMatch(t, []string{one.String(), two.String()}, []string{first, <-evicted})
 
-			close(release[loading.String()])
+			close(finish)
+			assert.Equal(t, loading.String(), <-evicted, "a value that was loading is not kept")
 			assert.Equal(t, "during", <-done, "the caller gets what it loaded")
+			assert.Equal(t, "new", load(loading, "new"))
+			assert.Equal(t, "new", load(one, "newer"), "a value loaded after the reconnect stays")
 			assert.Equal(t, []string{""}, ps.CalledKeys(), "the removals are not published")
-			assert.Equal(t, "new", load(loading, "new"), "a value that was loading is not kept")
-			lc.Delete(loading.String())
-			assert.Equal(t, []string{"", loading.String()}, ps.CalledKeys(), "later removals are published")
-
-			c.Flush(Flusher("site3"))
-			close(release[flushed.String()])
-			assert.Equal(t, "during", <-done)
-			assert.Empty(t, lc.Keys())
-			assert.Equal(t, flushed.String(), ps.CalledKeys()[len(ps.CalledKeys())-1], "a removal for a Flush is published")
 		})
 	}
+}
+
+func TestScache_MissedEventsWithoutScache(t *testing.T) {
+	o := NewOpts[string]()
+	ps := &mockPubSub{}
+	lru, err := NewLruCache(o.EventBus(ps))
+	require.NoError(t, err)
+	expirable, err := NewExpirableCache(o.EventBus(ps), o.TTL(time.Hour))
+	require.NoError(t, err)
+	defer expirable.Close()
+	for _, c := range []LoadingCache[string]{lru, expirable} {
+		for _, key := range []string{"", "key"} {
+			_, err = c.Get(key, func() (string, error) { return "val", nil })
+			require.NoError(t, err)
+		}
+	}
+
+	require.NoError(t, ps.Publish("", ""))
+	ps.Wait()
+	assert.ElementsMatch(t, []string{"", "key"}, lru.Keys())
+	assert.ElementsMatch(t, []string{"", "key"}, expirable.Keys())
+	assert.Equal(t, []string{""}, ps.CalledKeys())
+
+	lru.Delete("key")
+	ps.Wait()
+	assert.Equal(t, []string{""}, expirable.Keys(), "a removal still reaches the other instance")
 }
 
 func TestScache_FlushEmptyScopeReachesOtherInstances(t *testing.T) {

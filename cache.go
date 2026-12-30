@@ -69,28 +69,18 @@ func (f *flushRelay) setFlushHandler(fn func(event string)) {
 	f.handler.Store(&fn)
 }
 
-// relayFlush hands a Flush event to the handler and reports whether the key was one it took
-func (f *flushRelay) relayFlush(key string) bool {
-	if !strings.HasPrefix(key, flushPrefix) {
+// relayFlush hands a Flush event to the handler and reports whether the cache is done with it. An event with no id and
+// no key means that others may have been missed, only a Scache acts on it.
+func (f *flushRelay) relayFlush(id, key string) bool {
+	missed := id == "" && key == ""
+	if !missed && !strings.HasPrefix(key, flushPrefix) {
 		return false
 	}
 	fn := f.handler.Load()
-	if fn == nil { // no Scache on this cache, the key is handled as any other
-		return false
+	if fn == nil { // no Scache on this cache, a missed event is ignored and any other key is handled as usual
+		return missed
 	}
 	(*fn)(key)
-	return true
-}
-
-// missedEvents reports whether a bus event says that others may have been missed. The handler gets it as an empty
-// event before the cache removes its keys, as a value still loading may be old too.
-func (f *flushRelay) missedEvents(id, key string) bool {
-	if id != "" || key != "" {
-		return false
-	}
-	if fn := f.handler.Load(); fn != nil {
-		(*fn)("")
-	}
 	return true
 }
 

@@ -214,23 +214,20 @@ func (c *LruCache) onBusEvent(id, key string) {
 	if id == c.id { // prevent reaction on event from this cache
 		return
 	}
-	if c.relayFlush(key) {
-		return
-	}
-	if c.missedEvents(id, key) {
-		c.unpublished(c.backend.Purge)
+	if c.relayFlush(id, key) {
 		return
 	}
 	c.removeUnpublished(key)
 }
 
-func (c *LruCache) removeUnpublished(key string) {
-	c.unpublished(func() { c.backend.Remove(key) })
-}
-
-// unpublished runs fn, a change of the backend, and keeps the entries it removed off the event bus
-func (c *LruCache) unpublished(fn func()) {
-	for _, e := range c.collect(fn) {
+// removeUnpublished removes the keys and does not publish them
+func (c *LruCache) removeUnpublished(keys ...string) {
+	evicted := c.collect(func() {
+		for _, key := range keys {
+			c.backend.Remove(key)
+		}
+	})
+	for _, e := range evicted {
 		c.drop(e)
 	}
 }
